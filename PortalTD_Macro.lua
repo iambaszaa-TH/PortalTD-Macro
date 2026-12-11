@@ -1041,6 +1041,14 @@ local function visibleOnScreen(o)
     end
     return not (cur and cur:IsA("ScreenGui") and not cur.Enabled)
 end
+-- หน้าสรุปผลจบแมตช์ขึ้นจริงไหม (เช็กทั้งกรอบนอก กรอบ Panel และ ScreenGui ไม่ใช่แค่ Visible ของกรอบเดียว)
+State.ResultsOpen = function()
+    local r = guiPath("HUD", "Results")
+    if not (r and visibleOnScreen(r)) then return false end
+    local panel = r:FindFirstChild("Panel")
+    if panel and panel:IsA("GuiObject") and not panel.Visible then return false end
+    return true
+end
 task.spawn(function()
     local pg = player:WaitForChild("PlayerGui", 10)
     if not pg then return end
@@ -1064,7 +1072,7 @@ task.spawn(function()
     while gui.Parent do
         task.wait(0.5)
         local results = guiPath("HUD", "Results")
-        if results and results.Visible then
+        if State.ResultsOpen() then
             if State.Recording then stopRecording("แมตช์จบ (หน้าสรุปผลขึ้น)") end
         end
     end
@@ -1363,7 +1371,7 @@ local function startPlaying()
     if State.Playing then stopPlaying("หยุดแล้ว", false); return end
     if #State.Macro == 0 then toast("เลือกมาโครก่อน", Theme.Yellow); return end
     if not inMatch() then toast("เล่นได้เฉพาะในแมตช์", Theme.Yellow); return end
-    do local r = guiPath("HUD", "Results"); if r and r.Visible then toast("แมตช์จบแล้ว รอเกมใหม่ก่อน", Theme.Yellow); return end end
+    do local r = guiPath("HUD", "Results"); if State.ResultsOpen() then toast("แมตช์จบแล้ว รอเกมใหม่ก่อน", Theme.Yellow); return end end
     closeDropdown()
     State.Playing, State.StepIndex, State.PlayStart = true, 0, os.clock()
     placedByMacro, placedAt = {}, {}
@@ -1373,16 +1381,14 @@ local function startPlaying()
     setPill()
     toast("เริ่มเล่น " .. State.Name .. " (" .. MODE_TH[Settings.Mode] .. ")", Theme.Green)
     task.spawn(function()
-        -- รอเกมเริ่มจริงก่อน (ช่วงโหวตความยาก/นับถอยหลัง เกมไม่รับการวาง → ตัวแรกๆ ถูกข้าม)
+        -- ระหว่างหน้าโหวตความยากยังเปิดอยู่ เกมยังไม่รับการวาง → รอให้ปิดก่อน (สูงสุด 30 วิ) แล้ววางทันที ไม่รอเวฟ
         do
             local t0 = os.clock()
-            while State.Playing and os.clock() - t0 < 60 do
-                local wl = guiPath("HUD", "WaveCounter", "Label")
-                local w = wl and tonumber(tostring(wl.Text):match("(%d+)%s*/"))
-                if w and w >= 1 then break end
-                if not wl and os.clock() - t0 > 5 then break end -- ไม่มีตัวนับเวฟ: ไม่รอ
-                setStatus("รอเกมเริ่ม (เวฟ 1) ก่อนวางตัว... " .. math.floor(os.clock() - t0) .. " วิ")
-                task.wait(0.5)
+            while State.Playing and os.clock() - t0 < 30 do
+                local dv = guiPath("HUD", "DifficultyVote")
+                if not (dv and visibleOnScreen(dv)) then break end
+                setStatus("รอหน้าโหวตความยากปิดก่อนวางตัว... " .. math.floor(os.clock() - t0) .. " วิ")
+                task.wait(0.3)
             end
         end
         -- ช่วงที่ 1 (เปิด "วางให้ครบก่อน"): วางทุกตัวทันทีที่เงินพอ ไม่รอเวลาที่อัดไว้
@@ -1434,7 +1440,7 @@ local function startPlaying()
         State.WaitingPlace, State.WaitingUpgrade = false, false
         while State.Playing and inMatch() do
             local r = guiPath("HUD", "Results")
-            if r and r.Visible then break end
+            if State.ResultsOpen() then break end
             if not Settings.AutoUpgrade then setStatus("มาโครครบทุกขั้น • รอแมตช์จบ...") end
             task.wait(0.5)
         end
@@ -1451,6 +1457,35 @@ do
     toggle(cfgHead, "▶ เข้าด่านแล้วเริ่มมาโครเอง", "ไม่ต้องกดเล่นทดสอบ • นับถอยหลัง 5 วิ แล้วเล่นมาโครของด่านนั้น (กดปุ่มเล่นในหน้า Macro เพื่อยกเลิก)", Settings.ConfigAutoStart, 5, function(v)
         Settings.ConfigAutoStart = v; saveSettings()
         if v then State.AutoFor, State.NoCfgFor = nil, nil end
+    end)
+    -- ตรวจด่านตอนนี้: แผนที่ในแมตช์ → ด่านไหนในหน้านี้ + มาโครที่จะเล่น
+    local nowLbl = label(cfgHead, "", 12, Theme.Text, true, 6)
+    cycler(cfgHead, 7, "📍 ด่านนี้คือ:", mapIds, function() return inMatch() and Settings.PendingMap or nil end, function(v)
+        if not inMatch() then toast("ใช้ได้ตอนอยู่ในด่าน", Theme.Yellow); return end
+        if State.InGameMap and State.InGameMap ~= "(หาไม่เจอ)" then Settings.MapAlias[State.InGameMap] = v else State.ForceMap = v end
+        Settings.PendingMap, Settings.PendingAt = v, os.time()
+        State.AutoFor, State.NoCfgFor, State.MapSig = nil, nil, nil
+        saveSettings(); refreshConfig()
+        toast("จำแล้ว: ด่านนี้ = " .. mapLabel(v) .. " • ต่อไปเข้าแผนที่นี้จะใช้มาโครของ " .. mapLabel(v) .. " เอง", Theme.Green)
+    end, function(id) return id and mapLabel(id) or "(เลือกตอนอยู่ในด่าน)" end)
+    label(cfgHead, "ถ้าด่านที่ตรวจเจอไม่ตรง เลือกให้ถูกตรงนี้ครั้งเดียว สคริปต์จะจำไว้ตลอด", 10, Theme.Sub, false, 8)
+    task.spawn(function()
+        while gui.Parent do
+            if not inMatch() then
+                nowLbl.Text = "ตอนนี้: อยู่ Lobby • เข้าด่านแล้วจะตรวจให้"
+                nowLbl.TextColor3 = Theme.Sub
+            elseif not State.InGameMap and not State.ForceMap then
+                nowLbl.Text = "ตอนนี้: กำลังตรวจด่าน... (ถ้านานเกิน 10 วิ เลือก \"ด่านนี้คือ\" ด้านล่าง)"
+                nowLbl.TextColor3 = Theme.Yellow
+            else
+                local id = Settings.PendingMap
+                local m = id ~= "" and mapCfg(id).Macro or ""
+                nowLbl.Text = "ตอนนี้: แผนที่ " .. tostring(State.InGameMap or "?") .. "  →  " .. (id ~= "" and mapLabel(id) or "?")
+                    .. "   •   " .. (m ~= "" and ("มาโคร " .. m .. (State.Playing and "  (กำลังเล่น)" or "")) or "ยังไม่ตั้งมาโคร")
+                nowLbl.TextColor3 = m ~= "" and Theme.Green or Theme.Yellow
+            end
+            task.wait(1)
+        end
     end)
 end
 local configList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2, Parent = pConfig }, { vlist(8) })
@@ -1571,7 +1606,7 @@ local function findReplayButton()
     if not pg then return nil end
     -- หน้าจอจบเกมของ Portal TD = PlayerGui.HUD.Results (จากผลสแกน) ดูในนี้ก่อน
     local results = guiPath("HUD", "Results")
-    if results and results.Visible then
+    if State.ResultsOpen() then
         local found, names = nil, {}
         for _, d in ipairs(results:GetDescendants()) do
             if d:IsA("GuiButton") then
@@ -1611,7 +1646,7 @@ local function replayInPlace()
             local folder, p, n = workspace:FindFirstChild("Towers"), myPrefix(), 0
             if folder then for _, m in ipairs(folder:GetChildren()) do if m.Name:sub(1, #p) == p then n += 1 end end end
             local r = guiPath("HUD", "Results")
-            if n == 0 and inMatch() and os.clock() - t0 > 3 and not (r and r.Visible) then
+            if n == 0 and inMatch() and os.clock() - t0 > 3 and not (State.ResultsOpen()) then
                 task.wait(2)
                 setStatus("เกมเริ่มใหม่แล้ว • เล่นมาโครอีกครั้ง")
                 voteDifficulty(); applySpeed()
@@ -1651,7 +1686,7 @@ onMacroFinished = function(finished)
             local summary, titleText
             for _ = 1, 30 do
                 local r = guiPath("HUD", "Results")
-                if r and r.Visible then task.wait(1); summary, titleText = resultsSummary(); break end
+                if State.ResultsOpen() then task.wait(1); summary, titleText = resultsSummary(); break end
                 task.wait(0.5)
             end
             local won = titleText and titleText:lower():find("victory")
@@ -1681,7 +1716,7 @@ onMacroFinished = function(finished)
                 local deadline, pressed = os.clock() + 30, false
                 while os.clock() < deadline and gui.Parent do
                     local r = guiPath("HUD", "Results")
-                    if pressed and not (r and r.Visible) then replayInPlace(); return end -- หน้าสรุปผลหายไป = เกมรับโหวตแล้ว
+                    if pressed and not (State.ResultsOpen()) then replayInPlace(); return end -- หน้าสรุปผลหายไป = เกมรับโหวตแล้ว
                     local b = resultsButton("Again")
                     if not (b and visibleOnScreen(b)) then b = findReplayButton() end
                     if b and clickButton(b) then
@@ -1899,7 +1934,7 @@ task.spawn(function()
     while gui.Parent do
         task.wait(0.5)
         local results = guiPath("HUD", "Results")
-        if results and results.Visible and State.Playing then
+        if State.ResultsOpen() and State.Playing then
             stopPlaying("แมตช์จบ (หน้าสรุปผลขึ้น) ✅", true)
         end
     end
@@ -2148,8 +2183,10 @@ State.AutoStart = function(waitLong)
             setStatus("กำลังหาว่าอยู่ด่านไหน...")
             task.wait(0.5)
         end
+        if not mapModel and State.ForceMap then mapModel = workspace end -- หาแผนที่ไม่เจอ แต่ผู้เล่นเลือกเองในหน้า Config ว่าด่านนี้คือด่านไหน
         if not mapModel then
-            if waitLong then toast("หาแผนที่ด่านไม่เจอ • ไม่เล่นมาโคร Config กันเล่นผิดด่าน", Theme.Yellow) end
+            State.InGameMap = nil
+            if waitLong then toast("หาแผนที่ด่านไม่เจอ • ไปหน้า Config แล้วเลือก \"ด่านนี้คือ\" เอง", Theme.Yellow) end
             return
         end
         if State.AutoFor == mapModel then return end -- แมตช์นี้จัดการไปแล้ว (เล่นแล้ว/ยกเลิกแล้ว)
@@ -2157,12 +2194,33 @@ State.AutoStart = function(waitLong)
             -- จับคู่ชื่อแผนที่ในแมตช์ → ด่านในหน้า Config (ไม่ต้องตรงตัวอักษรเป๊ะ)
             local cName = mapModel.Name
             local function norm(x) return tostring(x):lower():gsub("[^%w]", "") end
-            local id = Settings.MapAlias[cName]
+            local id
+            if mapModel == workspace then id = State.ForceMap; cName = "(หาไม่เจอ)" else id = Settings.MapAlias[cName] end
             if id and not Settings.MapNames[id] then id = nil end
             if not id and Settings.MapNames[cName] then id = cName end
             if not id then
                 for k, lbl in pairs(Settings.MapNames) do
                     if norm(k) == norm(cName) or norm(lbl) == norm(cName) then id = k; break end
+                end
+            end
+            if not id then
+                -- ดูจากตัวหนังสือบนจอเกม: มีชื่อด่าน (เช่น D-716) โชว์อยู่ที่ไหนไหม
+                local pg = player:FindFirstChild("PlayerGui")
+                if pg then
+                    for _, d in ipairs(pg:GetDescendants()) do
+                        if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" and #d.Text < 60 and visibleOnScreen(d) then
+                            local full = d:GetFullName()
+                            if not (full:find("MatchConsole") or full:find("Quest") or d:IsDescendantOf(gui)) then
+                                local t = norm(d.Text)
+                                for k, lbl in pairs(Settings.MapNames) do
+                                    local nl = norm(lbl)
+                                    if #nl >= 4 and t:find(nl, 1, true) then id = k; break end
+                                end
+                            end
+                        end
+                        if id then break end
+                    end
+                    if id then Settings.MapAlias[cName] = id; toast("จำด่าน: แผนที่ " .. cName .. " = " .. mapLabel(id) .. " (จากชื่อบนจอ)", Theme.Accent2) end
                 end
             end
             local prev, recent = Settings.PendingMap, os.time() - (Settings.PendingAt or 0) < 900
@@ -2261,8 +2319,8 @@ task.spawn(function()
     while gui.Parent do
         task.wait(3)
         local r = guiPath("HUD", "Results")
-        if r and r.Visible then
-            State.AutoFor, State.NoCfgFor = nil, nil -- แมตช์จบ: เกมใหม่ (Play Again ในเซิร์ฟเดิม) จะเริ่มเองได้อีก
+        if State.ResultsOpen() then
+            State.AutoFor, State.NoCfgFor, State.ForceMap = nil, nil, nil -- แมตช์จบ: เกมใหม่ (Play Again ในเซิร์ฟเดิม) จะเริ่มเองได้อีก
         elseif inMatch() and not State.Playing and not State.Recording and not autoCountdown and not State.AutoBusy then
             State.AutoBusy = true
             local ok, e = pcall(State.AutoStart, false)
