@@ -496,9 +496,9 @@ grad(progFill)
 
 local function setStatus(t) statusText.Text = t end
 
-local lobbyCard = card(pMain, 2, "เปิดห้อง (Lobby)", "เลือกด่าน โหมด จำนวนคน แล้วกดเปิดห้อง • ด่านใหม่: กด OPEN PORTAL ด้วยมือ 1 ครั้ง สคริปต์จะจำให้เอง")
+local lobbyCard = card(pMain, 2, "เปิดห้อง (Lobby)", "เลือกด่าน โหมด จำนวนคน แล้วกดเปิดห้อง • ด่านทุกด่านดึงมาจากจอเลือกด่านของเกมให้เอง")
 local mapCycler = cycler(lobbyCard, 1, "📍 ด่าน:", mapIds, function() return Settings.LobbyMap end,
-    function(v) Settings.LobbyMap = v; saveSettings() end, function(id) return mapLabel(id) .. "  (" .. id .. ")" end)
+    function(v) Settings.LobbyMap = v; saveSettings() end, function(id) return mapLabel(id) .. (id:sub(1, 6) == "label:" and "" or ("  (" .. id .. ")")) end)
 label(lobbyCard, "โหมด", 11, Theme.Sub, false, 2)
 segmented(lobbyCard, 3, { "Normal", "Endless" }, nil, function() return Settings.LobbyMode end, function(v) Settings.LobbyMode = v; saveSettings() end)
 label(lobbyCard, "จำนวนผู้เล่น", 11, Theme.Sub, false, 4)
@@ -589,7 +589,31 @@ local function pickSpot()
     return best
 end
 
+local lastMapLabel -- ปุ่มด่านที่กดล่าสุดในจอเลือกด่าน (ใช้จับคู่ชื่อบนปุ่มกับชื่อในระบบ)
 local openRoomBusy = false
+
+-- ปุ่มด่านในจอเลือกด่านของเกม: Frames.MatchConsole.Body.Main.Box.Maps.RowN (ข้อความ เช่น D-716, A-212)
+local function consoleBox() return guiPath("Frames", "MatchConsole", "Body", "Main", "Box") end
+local function rowLabel(b)
+    local t = b:IsA("TextButton") and b.Text or ""
+    if t == "" then local l = b:FindFirstChildWhichIsA("TextLabel", true); t = l and l.Text or "" end
+    return t
+end
+local function mapRows()
+    local list, box = {}, consoleBox()
+    local maps = box and box:FindFirstChild("Maps")
+    if maps then
+        for _, b in ipairs(maps:GetDescendants()) do
+            if b:IsA("GuiButton") then
+                local t = rowLabel(b)
+                if t ~= "" then table.insert(list, { label = t, button = b }) end
+            end
+        end
+    end
+    return list
+end
+local canClickUI = typeof(firesignal) == "function" or typeof(getconnections) == "function"
+
 local function openRoom(mapId, mode)
     if not MatchRemote then toast("ไม่พบ Remotes.Match", Theme.Red); return false end
     if not inLobby() then toast("ต้องอยู่ใน Lobby ก่อน", Theme.Yellow); return false end
@@ -622,8 +646,36 @@ local function openRoom(mapId, mode)
         end
         task.wait(1.5) -- รอจอเลือกด่านของเกมเด้งขึ้น
     end
+    -- วิธีที่ 1: กดปุ่มในจอเลือกด่านของเกมแทนผู้เล่น (ใช้ได้ทุกด่าน แม้ยังไม่รู้ชื่อในระบบ)
+    local ok, viaUI = false, false
+    if canClickUI then
+        local mc = guiPath("Frames", "MatchConsole")
+        for _ = 1, 10 do if mc and mc.Visible then break end; task.wait(0.5); mc = guiPath("Frames", "MatchConsole") end
+        local box = consoleBox()
+        if mc and mc.Visible and box then
+            local want = mapLabel(mapId)
+            for _, r in ipairs(mapRows()) do
+                if r.label == want then lastMapLabel = r.label; clickButton(r.button); task.wait(0.3); break end
+            end
+            local modeBtn = box:FindFirstChild("Mode") and box.Mode:FindFirstChild(mode)
+            if modeBtn then clickButton(modeBtn); task.wait(0.3) end
+            local sizeBtn = box:FindFirstChild("Sizes") and box.Sizes:FindFirstChild("Size" .. Settings.LobbySize)
+            if sizeBtn then clickButton(sizeBtn); task.wait(0.3) end
+            local fire = guiPath("Frames", "MatchConsole", "Body", "Main", "Fire")
+            if fire and clickButton(fire) then ok, viaUI = true, true end
+        end
+    end
+    -- วิธีที่ 2: ส่งคำสั่งเปิดห้องตรงๆ (ต้องรู้ชื่อด่านในระบบ)
+    if not viaUI then
+        if mapId:sub(1, 6) == "label:" then
+            setStatus("❌ ด่าน " .. mapLabel(mapId) .. " ต้องเปิดผ่านจอเลือกด่าน • ยืนบนแท่นให้จอเด้งก่อน")
+            toast("ยังเปิดด่านนี้ตรงๆ ไม่ได้ • ยืนบนแท่นเครื่องเลือกด่านก่อน", Theme.Yellow)
+            openRoomBusy = false
+            return false
+        end
+        ok = pcall(function() MatchRemote:FireServer("Choose", mapId, Settings.LobbySize, Settings.LobbyFlag, mode) end)
+    end
     openRoomBusy = false
-    local ok = pcall(function() MatchRemote:FireServer("Choose", mapId, Settings.LobbySize, Settings.LobbyFlag, mode) end)
     if ok then
         Settings.PendingMap, Settings.PendingDone = mapId, false
         saveSettings()
@@ -990,15 +1042,22 @@ local function onCall(remote, args)
 end
 
 -- จำชื่อด่าน: ปุ่มด่านที่กดล่าสุด + คำขอ Choose ตอนกด OPEN PORTAL
-local lastMapLabel
 local function onMatchCall(args)
     if args[1] ~= "Choose" or type(args[2]) ~= "string" then return end
     local id = args[2]
     Settings.PendingMap, Settings.PendingDone = id, false
     if lastMapLabel and Settings.MapNames[id] ~= lastMapLabel then
         Settings.MapNames[id] = lastMapLabel
-        toast("จำด่านใหม่: " .. lastMapLabel .. " = " .. id, Theme.Accent2)
-        task.defer(function() mapCycler.Render(); refreshConfig() end)
+        -- ย้ายค่าที่ตั้งไว้กับชื่อชั่วคราว "label:<ชื่อบนปุ่ม>" มาไว้ที่ชื่อจริงในระบบ
+        local tmp = "label:" .. lastMapLabel
+        if Settings.MapNames[tmp] then
+            Settings.MapNames[tmp] = nil
+            if Settings.MapConfig[tmp] then Settings.MapConfig[id] = Settings.MapConfig[tmp]; Settings.MapConfig[tmp] = nil end
+            for i, v in ipairs(Settings.Playlist) do if v == tmp then Settings.Playlist[i] = id end end
+            if Settings.LobbyMap == tmp then Settings.LobbyMap = id end
+        end
+        toast("จำด่าน: " .. lastMapLabel .. " = " .. id, Theme.Accent2)
+        task.defer(function() mapCycler.Render(); refreshConfig(); refreshPlaylist() end)
     elseif not Settings.MapNames[id] then
         Settings.MapNames[id] = id
     end
@@ -1826,6 +1885,26 @@ task.spawn(function()
             end
             if autoCountdown then autoCountdown = false; startPlaying() end
         end
+    end
+end)
+
+-- ด่านทั้งหมดในจอเลือกด่าน: เพิ่มเข้ารายการเลือกให้เลย (ด่านที่ยังไม่รู้ชื่อในระบบใช้ชื่อชั่วคราว "label:<ชื่อบนปุ่ม>")
+task.spawn(function()
+    while gui.Parent do -- ปุ่มด่านอาจถูกสร้างตอนจอเลือกด่านเปิดครั้งแรก: เช็กเรื่อยๆ จนเจอ
+        local rows = mapRows()
+        if #rows > 0 then
+            local known, added = {}, 0
+            for _, lbl in pairs(Settings.MapNames) do known[lbl] = true end
+            for _, r in ipairs(rows) do
+                if not known[r.label] then Settings.MapNames["label:" .. r.label] = r.label; known[r.label] = true; added += 1 end
+            end
+            if added > 0 then
+                saveSettings(); mapCycler.Render(); refreshConfig()
+                toast("เพิ่มด่านจากจอเลือกด่าน " .. added .. " ด่าน", Theme.Accent2)
+            end
+            return
+        end
+        task.wait(3)
     end
 end)
 
