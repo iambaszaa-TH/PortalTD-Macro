@@ -2045,7 +2045,13 @@ task.spawn(function()
             local want = Settings.Difficulty
             if open and inMatch() and want ~= "" then
                 seenAt = seenAt or os.clock()
-                local left = Settings.DiffDelay - (os.clock() - seenAt)
+                -- ตรวจด่าน + โหลดมาโคร Config ให้เสร็จก่อน แล้วค่อยเลือกความยาก (รอสูงสุด 15 วิ)
+                if not State.MapReady and os.clock() - seenAt < 15 then
+                    setStatus("หน้าโหวตความยาก: รอตรวจด่าน/โหลดมาโครก่อน...")
+                    return
+                end
+                local from = math.max(seenAt, State.MapReadyAt or seenAt)
+                local left = Settings.DiffDelay - (os.clock() - from)
                 if left > 0 then setStatus("หน้าโหวตความยาก: จะเลือก " .. want .. " ใน " .. math.ceil(left) .. " วิ"); return end
                 if os.clock() - lastTry < 2 or tries >= 15 then return end
                 lastTry, tries = os.clock(), tries + 1
@@ -2174,18 +2180,24 @@ State.AutoStart = function(waitLong)
         -- รู้ด่านจากแผนที่จริง: ในแมตช์มีโมเดลชื่อด่านใน Workspace (เช่น Workspace.IsolatedDesert ที่มี PortalGun อยู่ข้างใน)
         -- แผนที่อาจโหลดช้า: รอได้ถึง 30 วิ ไม่งั้นจะใช้ชื่อด่านเก่าจากแมตช์ก่อน แล้วโหลดมาโครผิดด่าน
         local mapModel
-        for _ = 1, (waitLong and 60 or 1) do
+        for tryN = 1, (waitLong and 20 or 1) do
             for _, c in ipairs(workspace:GetChildren()) do
-                if c:IsA("Model") and c:FindFirstChild("PortalGun") and c.Name ~= "CraftingStation" then mapModel = c; break end
+                if c:IsA("Model") and c.Name ~= "CraftingStation" and (c:FindFirstChild("PortalGun") or c:FindFirstChild("PortalGun", true)) then mapModel = c; break end
             end
             if mapModel then break end
             if not waitLong then break end
+            if tryN >= 4 and Settings.PendingMap ~= "" and Settings.MapNames[Settings.PendingMap] then break end -- รู้ด่านอยู่แล้ว ไม่ต้องรอนาน (2 วิ)
             setStatus("กำลังหาว่าอยู่ด่านไหน...")
             task.wait(0.5)
+        end
+        -- หาแผนที่ไม่เจอ: ใช้ด่านที่สคริปต์รู้อยู่แล้ว (ด่านที่เปิดห้องไว้ = ที่โชว์บนการ์ดสถานะ) แทน
+        if not mapModel and not State.ForceMap and Settings.PendingMap ~= "" and Settings.MapNames[Settings.PendingMap] then
+            State.ForceMap = Settings.PendingMap
         end
         if not mapModel and State.ForceMap then mapModel = workspace end -- หาแผนที่ไม่เจอ แต่ผู้เล่นเลือกเองในหน้า Config ว่าด่านนี้คือด่านไหน
         if not mapModel then
             State.InGameMap = nil
+            if waitLong and not State.MapReady then State.MapReady, State.MapReadyAt = true, os.clock() end
             if waitLong then toast("หาแผนที่ด่านไม่เจอ • ไปหน้า Config แล้วเลือก \"ด่านนี้คือ\" เอง", Theme.Yellow) end
             return
         end
@@ -2244,6 +2256,7 @@ State.AutoStart = function(waitLong)
                 id = cName
             end
             State.InGameMap = cName
+            if not State.MapReady then State.MapReady, State.MapReadyAt = true, os.clock() end -- ตรวจด่านเสร็จ → หน้าโหวตความยากเลือกต่อได้
             -- รีเฟรชหน้าจอเฉพาะตอนข้อมูลเปลี่ยน (ไม่งั้นช่องเลือกที่กางอยู่จะหุบเองทุก 3 วิ)
             local sig = id .. "|" .. tostring(Settings.MapNames[id]) .. "|" .. tostring(Settings.MapAlias[cName])
             if Settings.PendingMap ~= id or State.MapSig ~= sig then
@@ -2320,7 +2333,7 @@ task.spawn(function()
         task.wait(3)
         local r = guiPath("HUD", "Results")
         if State.ResultsOpen() then
-            State.AutoFor, State.NoCfgFor, State.ForceMap = nil, nil, nil -- แมตช์จบ: เกมใหม่ (Play Again ในเซิร์ฟเดิม) จะเริ่มเองได้อีก
+            State.AutoFor, State.NoCfgFor, State.ForceMap, State.MapReady = nil, nil, nil, false -- แมตช์จบ: เกมใหม่ (Play Again ในเซิร์ฟเดิม) จะเริ่มเองได้อีก
         elseif inMatch() and not State.Playing and not State.Recording and not autoCountdown and not State.AutoBusy then
             State.AutoBusy = true
             local ok, e = pcall(State.AutoStart, false)
