@@ -91,20 +91,31 @@ local Settings = {
     DiffDelay = 2, SpeedDelay = 2, -- หน้าโหวตความยากขึ้น → รอกี่วิแล้วเลือก • โหวตเสร็จ → รอกี่วิแล้วตั้งความเร็ว
     UiScale = 0,
     ReopenOnTeleport = true, -- ย้ายเซิร์ฟแล้วเปิดสคริปต์ต่อเอง (ไม่ต้องตั้ง Autoexecute) -- ขนาดหน้าต่าง (0 = อัตโนมัติ)
-    AntiAfk = true, FpsCap = false, AutoClaimPlaytime = false, AutoClaimPass = false, AutoDeclineTrade = false,
+    AntiAfk = true, AfkMove = false, FpsCap = false, AutoClaimPlaytime = false, AutoClaimPass = false, AutoDeclineTrade = false,
     -- Webhook
     Webhook = "", NotifyMatch = true, NotifyQueue = true,
     ConfigAutoStart = true, MapAlias = {}, PendingAt = 0, -- MapAlias: ชื่อแผนที่ในแมตช์ → ด่านในหน้า Config -- เข้าด่านแล้วเริ่มมาโคร Config เอง
     ResumeUntil = 0, ReplayMap = "", ReplayMacro = "", -- ทำงานต่อหลังย้ายเซิร์ฟเท่านั้น (เปิดสคริปต์เองใหม่ = คิว/เล่นซ้ำปิด)
 }
 
+-- เซฟการตั้งค่า: แปลงเป็น JSON ใน pcall (ถ้าแปลงพังจะไม่ทำให้สคริปต์หยุด) + เซฟสำรองอีกไฟล์ กันไฟล์หลักเสียตอนย้ายเซิร์ฟ
 local function saveSettings()
-    if canFile then pcall(writefile, SETTINGS_FILE, HttpService:JSONEncode(Settings)) end
+    if not canFile then return end
+    local ok, json = pcall(function() return HttpService:JSONEncode(Settings) end)
+    if not ok then warn("[Macro] เซฟการตั้งค่าไม่ได้:", json); return end
+    pcall(writefile, SETTINGS_FILE, json)
+    pcall(writefile, SETTINGS_FILE:gsub("%.json$", "_backup.json"), json)
 end
 do
-    if canFile and (typeof(isfile) ~= "function" or isfile(SETTINGS_FILE)) then
-        local ok, data = pcall(function() return HttpService:JSONDecode(readfile(SETTINGS_FILE)) end)
-        if ok and type(data) == "table" then
+    if canFile then
+        local data
+        for _, f in ipairs({ SETTINGS_FILE, (SETTINGS_FILE:gsub("%.json$", "_backup.json")) }) do
+            if typeof(isfile) ~= "function" or isfile(f) then
+                local ok, d = pcall(function() return HttpService:JSONDecode(readfile(f)) end)
+                if ok and type(d) == "table" then data = d; break end -- ไฟล์หลักเสีย → ใช้ไฟล์สำรอง
+            end
+        end
+        if data then
             for k, v in pairs(data) do
                 if Settings[k] ~= nil and type(v) == type(Settings[k]) then Settings[k] = v end
             end
@@ -114,7 +125,7 @@ do
     if os.time() > (Settings.ResumeUntil or 0) then
         Settings.PlayEnabled, Settings.ReplayPending, Settings.ReplayActive = false, false, false
     end
-    Settings.ResumeUntil = 0
+    -- (ไม่ล้าง ResumeUntil: ถ้าสคริปต์ถูกเปิดซ้ำ 2 รอบในเซิร์ฟใหม่ เช่น Autoexecute + เปิดต่อหลังย้ายเซิร์ฟ รอบที่ 2 จะได้ไม่ปิดคิว)
     saveSettings()
     -- ด่านทั้งหมดในเกม (จากจอเลือกด่าน) ใส่ไว้ตั้งแต่แรก หน้า Config จะได้ตั้งมาโครได้ครบทุกด่านเลย
     -- รู้ชื่อในระบบแล้ว: D-716 = IsolatedDesert • ด่านอื่นใช้ชื่อชั่วคราว จะเปลี่ยนเป็นชื่อจริงเองตอนเปิดห้องครั้งแรก
@@ -200,8 +211,18 @@ local function mapIds()
     return ids
 end
 local function mapCfg(id)
-    Settings.MapConfig[id] = Settings.MapConfig[id] or { Macro = "", Mode = "Normal" }
-    return Settings.MapConfig[id]
+    -- เก็บตามชื่อด่านที่โชว์ (เช่น "D-716") ไม่ใช่ชื่อในระบบ → ชื่อในระบบเปลี่ยนตอนผูกด่าน มาโครที่ตั้งไว้ก็ไม่หาย
+    local key = "@" .. mapLabel(id)
+    local cfg = Settings.MapConfig[key]
+    if not cfg then
+        -- ย้ายค่าที่เคยเก็บด้วยชื่อในระบบ (เวอร์ชันเก่า) มาไว้ที่ชื่อด่าน
+        local old = Settings.MapConfig[id]
+        cfg = (type(old) == "table" and old) or { Macro = "", Mode = "Normal" }
+        Settings.MapConfig[key] = cfg
+        if old then Settings.MapConfig[id] = nil end
+    end
+    if type(cfg.Macro) ~= "string" then cfg.Macro = "" end
+    return cfg
 end
 
 -- กดปุ่ม GUI ของเกมแทนผู้เล่น (ใช้กับปุ่มที่ไม่รู้ชื่อคำขอ)
@@ -1762,7 +1783,9 @@ onMacroFinished = function(finished)
     if Settings.PlayEnabled and finished then
         -- นับว่าเล่นด่านในคิวจบ เฉพาะตอนด่านที่เพิ่งเล่น = ด่านที่คิวชี้อยู่ • ไม่ตรง (เข้าผิดด่าน) → ไม่ขยับคิว กลับไปเปิดด่านเดิมในคิว
         local want = Settings.Playlist[Settings.PlayIndex]
-        Settings.PendingDone = (want ~= nil and Settings.PendingMap == want)
+        -- เทียบทั้งชื่อในระบบและชื่อด่านที่โชว์ (เช่น D-716) กันชื่อในระบบเปลี่ยนตอนผูกด่าน
+        Settings.PendingDone = want ~= nil and (Settings.PendingMap == want or mapLabel(Settings.PendingMap) == mapLabel(want))
+        Settings.ResumeUntil = os.time() + 300
         if not Settings.PendingDone then toast("ด่านที่เล่นไม่ตรงกับคิว • คิวไม่ขยับ จะเปิด " .. mapLabel(want or "") .. " ใหม่", Theme.Yellow) end
         saveSettings()
         task.spawn(function()
@@ -1875,6 +1898,32 @@ toggle(utilCard, "เปิดสคริปต์ต่อเองหลั�
 end)
 toggle(utilCard, "กัน AFK", "กันโดนเตะเมื่อไม่ขยับ 20 นาที", Settings.AntiAfk, 1, function(v) Settings.AntiAfk = v; applyAfk(v); saveSettings() end)
 applyAfk(Settings.AntiAfk)
+toggle(utilCard, "🚶 เดิน + กระโดด กันหลุด", "สุ่มทุก 1-20 วิ ทำ 1 อย่าง: เดินหน้า/ถอย/ซ้าย/ขวา (แล้วกลับที่เดิม) หรือกระโดด • ไม่เดินตอนยืนแท่นเปิดห้อง", Settings.AfkMove, 1, function(v)
+    Settings.AfkMove = v; saveSettings()
+    toast(v and "เปิดเดินกันหลุดแล้ว" or "ปิดเดินกันหลุดแล้ว", v and Theme.Green or Theme.Sub)
+end)
+-- เดินกันหลุด: สุ่มรอ 1-20 วิ แล้วทำ 1 อย่าง (เดินหน้า/ถอย/ซ้าย/ขวา แล้วกลับที่เดิม หรือกระโดด) • เบาเครื่อง ไม่ทำต่อเนื่อง
+task.spawn(function()
+    local dirs = { Vector3.new(0, 0, -1), Vector3.new(0, 0, 1), Vector3.new(-1, 0, 0), Vector3.new(1, 0, 0) }
+    while gui.Parent do
+        task.wait(math.random(1, 20))
+        if Settings.AfkMove and not State.Recording then
+            pcall(function()
+                local char = player.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if not hum or hum.Health <= 0 then return end
+                local party = guiPath("HUD", "Party")
+                local busy = openRoomBusy or (party and party.Visible) or (inLobby() and nearConsole())
+                local pick = math.random(1, 5)
+                if busy or pick == 5 then hum.Jump = true; return end -- ยืนแท่นเปิดห้อง/อยู่ในปาร์ตี้: กระโดดอย่างเดียว
+                local d = dirs[pick]
+                hum:Move(d, true); task.wait(0.4)
+                hum:Move(-d, true); task.wait(0.4) -- เดินกลับ ตัวไม่ไหลออกจากจุดเดิม
+                hum:Move(Vector3.zero, true)
+            end)
+        end
+    end
+end)
 toggle(utilCard, "ปฏิเสธคำขอเทรดอัตโนมัติ", "กด DECLINE ให้เองเมื่อมีคนขอเทรด", Settings.AutoDeclineTrade, 2, function(v) Settings.AutoDeclineTrade = v; saveSettings() end)
 if typeof(setfpscap) == "function" then
     toggle(utilCard, "จำกัด FPS 30", "ลดความร้อน ประหยัดแบต", Settings.FpsCap, 3, function(v) Settings.FpsCap = v; setfpscap(v and 30 or 0); saveSettings() end)
@@ -2175,6 +2224,16 @@ task.spawn(function()
     end
 end)
 
+-- คิว/เล่นซ้ำทำงานอยู่: ต่อเวลา "ทำงานต่อหลังย้ายเซิร์ฟ" เรื่อยๆ (บางครั้งเกมย้ายเซิร์ฟโดยไม่แจ้งสคริปต์ คิวจะได้ไม่ปิดเองในเซิร์ฟใหม่)
+task.spawn(function()
+    while gui.Parent do
+        if Settings.PlayEnabled or Settings.ReplayActive or Settings.ReplayPending then
+            Settings.ResumeUntil = os.time() + 300; saveSettings()
+        end
+        task.wait(30)
+    end
+end)
+
 -- ปฏิเสธเทรด
 task.spawn(function()
     while gui.Parent do
@@ -2246,6 +2305,9 @@ refreshMacroSelect(); refreshSteps(); refreshConfig(); refreshPlaylist(); render
 main.Size = UDim2.new(0, WIN_W, 0, 0)
 tween(main, 0.35, { Size = UDim2.new(0, WIN_W, 0, WIN_H) })
 toast("Macro Studio v3 พร้อมใช้งาน", Theme.Accent)
+if Settings.PlayEnabled and #Settings.Playlist > 0 then
+    toast("คิวทำต่อจากเซิร์ฟก่อน • ด่าน " .. Settings.PlayIndex .. "/" .. #Settings.Playlist, Theme.Accent2)
+end
 
 -- เข้าแมตช์แล้วเริ่มมาโครเอง: ตรวจด่านจากแผนที่จริง → ใช้มาโครที่ตั้งในหน้า Config ของด่านนั้น
 -- เรียกตอนเปิดสคริปต์ และเช็กซ้ำทุก 3 วิ (เปิดสคริปต์กลางแมตช์ / ตั้ง Config ทีหลัง / เกมเริ่มใหม่ในเซิร์ฟเดิม ก็เริ่มเอง)
