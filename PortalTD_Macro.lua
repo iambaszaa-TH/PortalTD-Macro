@@ -98,13 +98,19 @@ local Settings = {
     ResumeUntil = 0, ReplayMap = "", ReplayMacro = "", -- ทำงานต่อหลังย้ายเซิร์ฟเท่านั้น (เปิดสคริปต์เองใหม่ = คิว/เล่นซ้ำปิด)
 }
 
+SaveInfo = { ok = nil, at = "-", err = nil, loaded = "ยังไม่ได้โหลด" } -- (global: ไม่กินช่อง local) สถานะการเซฟ/โหลด ไว้โชว์ในหน้า Misc
 -- เซฟการตั้งค่า: แปลงเป็น JSON ใน pcall (ถ้าแปลงพังจะไม่ทำให้สคริปต์หยุด) + เซฟสำรองอีกไฟล์ กันไฟล์หลักเสียตอนย้ายเซิร์ฟ
 local function saveSettings()
-    if not canFile then return end
+    if not canFile then SaveInfo.ok, SaveInfo.err = false, "executor นี้เขียนไฟล์ไม่ได้"; return end
     local ok, json = pcall(function() return HttpService:JSONEncode(Settings) end)
-    if not ok then warn("[Macro] เซฟการตั้งค่าไม่ได้:", json); return end
-    pcall(writefile, SETTINGS_FILE, json)
-    pcall(writefile, SETTINGS_FILE:gsub("%.json$", "_backup.json"), json)
+    if not ok then warn("[Macro] เซฟการตั้งค่าไม่ได้:", json); SaveInfo.ok, SaveInfo.err = false, "แปลงค่าไม่ได้: " .. tostring(json); return end
+    local w1, e1 = pcall(writefile, SETTINGS_FILE, json)
+    pcall(writefile, (SETTINGS_FILE:gsub("%.json$", "_backup.json")), json)
+    -- ตรวจว่าเซฟติดจริง: อ่านไฟล์กลับมาเทียบ
+    local r1, back = pcall(readfile, SETTINGS_FILE)
+    SaveInfo.ok = w1 and r1 and back == json
+    SaveInfo.at = os.date("%H:%M:%S")
+    SaveInfo.err = (not w1 and tostring(e1)) or ((not r1 or back ~= json) and "เขียนแล้วอ่านกลับไม่ตรง") or nil
 end
 do
     if canFile then
@@ -116,9 +122,13 @@ do
             end
         end
         if data then
+            local n = 0
             for k, v in pairs(data) do
-                if Settings[k] ~= nil and type(v) == type(Settings[k]) then Settings[k] = v end
+                if Settings[k] ~= nil and type(v) == type(Settings[k]) then Settings[k] = v; n += 1 end
             end
+            SaveInfo.loaded = "โหลดแล้ว " .. n .. " ค่า"
+        else
+            SaveInfo.loaded = "ไม่มีไฟล์ตั้งค่า / อ่านไม่ได้ (เริ่มใหม่)"
         end
     end
     -- เปิดสคริปต์เอง (ไม่ได้มาจากการย้ายเซิร์ฟของสคริปต์ภายใน 5 นาที) → ปิดคิว/เล่นซ้ำค้างไว้ ผู้เล่นเปิดเองเมื่อพร้อม
@@ -361,7 +371,7 @@ grad(logo, 45)
 new("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "P", Font = Enum.Font.GothamBlack, TextSize = 17, TextColor3 = Color3.new(1, 1, 1), Parent = logo })
 new("TextLabel", { Size = UDim2.new(0, 200, 0, 18), Position = UDim2.new(0, 48, 0, 6), BackgroundTransparency = 1, Text = "Macro Studio",
     Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, Parent = header })
-local subTitle = new("TextLabel", { Size = UDim2.new(0, 220, 0, 14), Position = UDim2.new(0, 48, 0, 24), BackgroundTransparency = 1, Text = "Portal Tower Defense • v3.8 (12 ธ.ค. 04:10)",
+local subTitle = new("TextLabel", { Size = UDim2.new(0, 220, 0, 14), Position = UDim2.new(0, 48, 0, 24), BackgroundTransparency = 1, Text = "Portal Tower Defense • v3.9 (12 ธ.ค. 04:20)",
     Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, Parent = header })
 end
 local pill = new("TextLabel", { Size = UDim2.new(0, 96, 0, 22), Position = UDim2.new(1, -172, 0.5, -12), BackgroundColor3 = Theme.CardHi,
@@ -1898,7 +1908,7 @@ toggle(utilCard, "เปิดสคริปต์ต่อเองหลั�
 end)
 toggle(utilCard, "กัน AFK", "กันโดนเตะเมื่อไม่ขยับ 20 นาที", Settings.AntiAfk, 1, function(v) Settings.AntiAfk = v; applyAfk(v); saveSettings() end)
 applyAfk(Settings.AntiAfk)
-toggle(utilCard, "🚶 เดิน + กระโดด กันหลุด", "สุ่มทุก 1-20 วิ ทำ 1 อย่าง: เดินหน้า/ถอย/ซ้าย/ขวา (แล้วกลับที่เดิม) หรือกระโดด • ไม่เดินตอนยืนแท่นเปิดห้อง", Settings.AfkMove, 1, function(v)
+toggle(utilCard, "🚶 เดิน + กระโดด กันหลุด", "สุ่มทุก 3-20 วิ: เดินไปไกล 8-16 ช่องทิศสุ่ม แล้วเดินกลับ หรือกระโดด • ไม่เดินตอนยืนแท่นเปิดห้อง", Settings.AfkMove, 1, function(v)
     Settings.AfkMove = v; saveSettings()
     toast(v and "เปิดเดินกันหลุดแล้ว" or "ปิดเดินกันหลุดแล้ว", v and Theme.Green or Theme.Sub)
 end)
@@ -1906,7 +1916,7 @@ end)
 task.spawn(function()
     local dirs = { Vector3.new(0, 0, -1), Vector3.new(0, 0, 1), Vector3.new(-1, 0, 0), Vector3.new(1, 0, 0) }
     while gui.Parent do
-        task.wait(math.random(1, 20))
+        task.wait(math.random(3, 20))
         if Settings.AfkMove and not State.Recording then
             pcall(function()
                 local char = player.Character
@@ -1916,10 +1926,21 @@ task.spawn(function()
                 local busy = openRoomBusy or (party and party.Visible) or (inLobby() and nearConsole())
                 local pick = math.random(1, 5)
                 if busy or pick == 5 then hum.Jump = true; return end -- ยืนแท่นเปิดห้อง/อยู่ในปาร์ตี้: กระโดดอย่างเดียว
-                local d = dirs[pick]
-                hum:Move(d, true); task.wait(0.4)
-                hum:Move(-d, true); task.wait(0.4) -- เดินกลับ ตัวไม่ไหลออกจากจุดเดิม
-                hum:Move(Vector3.zero, true)
+                -- เดินไปไกล 8-16 ช่อง ทิศสุ่ม (ใช้ MoveTo: ระบบควบคุมของเกมไม่ทับคำสั่ง) แล้วเดินกลับจุดเดิม
+                local root = char:FindFirstChild("HumanoidRootPart")
+                if not root then return end
+                local home = root.Position
+                local ang = math.random() * math.pi * 2
+                local dist = math.random(8, 16)
+                local target = home + Vector3.new(math.cos(ang) * dist, 0, math.sin(ang) * dist)
+                hum:MoveTo(target)
+                local t0 = os.clock()
+                while os.clock() - t0 < 4 and (root.Position - target).Magnitude > 2 do task.wait(0.1) end
+                if math.random(1, 2) == 1 then hum.Jump = true end
+                task.wait(0.3)
+                hum:MoveTo(home)
+                t0 = os.clock()
+                while os.clock() - t0 < 4 and (root.Position - home).Magnitude > 2 do task.wait(0.1) end
             end)
         end
     end
@@ -1941,6 +1962,18 @@ local infoCard = card(pMisc, 3, "ข้อมูลระบบ")
 label(infoCard, "ผู้เล่น: " .. player.Name, 11, Theme.Sub, false, 1)
 label(infoCard, "ระบบไฟล์: " .. (canFile and "✓" or "✗") .. "    บันทึกคำสั่ง: " .. (typeof(hookmetamethod) == "function" and "✓" or "✗")
     .. "    ส่ง Discord: " .. (httpRequest and "✓" or "✗") .. "    กดปุ่มแทน: " .. ((typeof(firesignal) == "function" or typeof(getconnections) == "function") and "✓" or "✗"), 11, Theme.Sub, false, 2)
+local saveLbl = label(infoCard, "", 11, Theme.Text, true, 3)
+button(infoCard, "💾  ทดสอบเซฟการตั้งค่า", Theme.CardHi, 4, function()
+    saveSettings()
+    toast(SaveInfo.ok and "เซฟติด ✓ ไฟล์ " .. SETTINGS_FILE or ("เซฟไม่ติด: " .. tostring(SaveInfo.err)), SaveInfo.ok and Theme.Green or Theme.Red)
+end)
+task.spawn(function()
+    while gui.Parent do
+        saveLbl.Text = "การตั้งค่า: " .. SaveInfo.loaded .. " • เซฟล่าสุด " .. SaveInfo.at .. " " .. (SaveInfo.ok == nil and "" or (SaveInfo.ok and "✓ ติด" or ("✗ ไม่ติด: " .. tostring(SaveInfo.err))))
+        saveLbl.TextColor3 = SaveInfo.ok == false and Theme.Red or Theme.Green
+        task.wait(1)
+    end
+end)
 
 end
 ----------------------------------------------------------------------
@@ -2304,7 +2337,8 @@ if Settings.LastMacro ~= "" then loadMacro(Settings.LastMacro) end
 refreshMacroSelect(); refreshSteps(); refreshConfig(); refreshPlaylist(); renderQueueBtn(); setPill()
 main.Size = UDim2.new(0, WIN_W, 0, 0)
 tween(main, 0.35, { Size = UDim2.new(0, WIN_W, 0, WIN_H) })
-toast("Macro Studio v3.8 (12 ธ.ค. 04:10) พร้อมใช้งาน", Theme.Accent)
+toast("Macro Studio v3.9 (12 ธ.ค. 04:20) พร้อมใช้งาน • " .. SaveInfo.loaded, Theme.Accent)
+if SaveInfo.ok == false then toast("⚠ เซฟการตั้งค่าไม่ติด: " .. tostring(SaveInfo.err), Theme.Red) end
 if Settings.PlayEnabled and #Settings.Playlist > 0 then
     toast("คิวทำต่อจากเซิร์ฟก่อน • ด่าน " .. Settings.PlayIndex .. "/" .. #Settings.Playlist, Theme.Accent2)
 end
