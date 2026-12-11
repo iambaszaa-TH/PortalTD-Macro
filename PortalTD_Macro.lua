@@ -93,6 +93,7 @@ local Settings = {
     AntiAfk = true, FpsCap = false, AutoClaimPlaytime = false, AutoClaimPass = false, AutoDeclineTrade = false,
     -- Webhook
     Webhook = "", NotifyMatch = true, NotifyQueue = true,
+    ConfigAutoStart = true, -- เข้าด่านแล้วเริ่มมาโคร Config เอง
     ResumeUntil = 0, ReplayMap = "", ReplayMacro = "", -- ทำงานต่อหลังย้ายเซิร์ฟเท่านั้น (เปิดสคริปต์เองใหม่ = คิว/เล่นซ้ำปิด)
 }
 
@@ -1441,7 +1442,13 @@ playBtn = button(testCard, "▶  เล่นมาโคร", Theme.Green, 5, s
 ----------------------------------------------------------------------
 -- CONFIG: มาโครประจำแต่ละด่าน
 ----------------------------------------------------------------------
-card(pConfig, 1, "มาโครประจำด่าน", "ครบทั้ง 6 ด่านแล้ว ตั้งมาโครรอไว้ได้เลย เข้าด่านนั้นเมื่อไร มาโครจะเล่นเอง • ด่านที่ยังขึ้น (ชื่อชั่วคราว) จะผูกชื่อจริงเองตอนเข้าด่านครั้งแรก มาโครที่ตั้งไว้ย้ายตามไปด้วย")
+do
+    local cfgHead = card(pConfig, 1, "มาโครประจำด่าน", "ครบทั้ง 6 ด่านแล้ว ตั้งมาโครรอไว้ได้เลย เข้าด่านนั้นเมื่อไร มาโครจะเล่นเอง • ด่านที่ยังขึ้น (ชื่อชั่วคราว) จะผูกชื่อจริงเองตอนเข้าด่านครั้งแรก มาโครที่ตั้งไว้ย้ายตามไปด้วย")
+    toggle(cfgHead, "▶ เข้าด่านแล้วเริ่มมาโครเอง", "ไม่ต้องกดเล่นทดสอบ • นับถอยหลัง 5 วิ แล้วเล่นมาโครของด่านนั้น (กดปุ่มเล่นในหน้า Macro เพื่อยกเลิก)", Settings.ConfigAutoStart, 5, function(v)
+        Settings.ConfigAutoStart = v; saveSettings()
+        if v then State.AutoFor, State.NoCfgFor = nil, nil end
+    end)
+end
 local configList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2, Parent = pConfig }, { vlist(8) })
 
 refreshConfig = function()
@@ -1459,19 +1466,32 @@ end
 ----------------------------------------------------------------------
 -- PLAY: คิวด่าน (เช่น 1-3-5-4-2) + วนลูป
 ----------------------------------------------------------------------
-local queueCard = card(pPlay, 1, "คิวด่าน", "พิมพ์เลขด่านตามหน้า Config เช่น 1-3-5-4-2 แล้วกดตั้งคิว • จบด่านแล้วกลับ Lobby และเปิดด่านต่อไปเอง")
-local queueBox = textbox(queueCard, "เช่น 1-3-5-4-2", 1)
-button(queueCard, "✔  ตั้งคิว", Theme.Accent, 2, function()
-    local ids, list = mapIds(), {}
-    for num in queueBox.Text:gmatch("%d+") do
-        local id = ids[tonumber(num)]
-        if id then table.insert(list, id) else toast("ไม่มีด่านเลข " .. num, Theme.Red) end
-    end
-    if #list == 0 then toast("ยังไม่มีด่านในคิว", Theme.Yellow); return end
-    Settings.Playlist, Settings.PlayIndex = list, 1
-    saveSettings(); refreshPlaylist()
-    toast("ตั้งคิว " .. #list .. " ด่านแล้ว", Theme.Green)
+local queueCard = card(pPlay, 1, "คิวด่าน", "เลือกด่าน แล้วกดเพิ่มเข้าคิว ทำซ้ำไปเรื่อยๆ • เล่นตามลำดับจากบนลงล่าง • × ลบ  ↑ เลื่อนขึ้น")
+local queuePick = { id = mapIds()[1] } -- ด่านที่เลือกไว้ในช่องเลือก (ยังไม่เข้าคิวจนกว่าจะกดเพิ่ม)
+cycler(queueCard, 1, "📍 ด่าน:", mapIds, function() return queuePick.id end, function(v) queuePick.id = v end, function(id)
+    if not id then return "(เลือกด่าน)" end
+    local m = mapCfg(id).Macro
+    return mapLabel(id) .. "   •   " .. (m ~= "" and ("🎬 " .. m) or "⚠ ยังไม่ตั้งมาโคร")
 end)
+do
+    local addRow = hrow(queueCard, 2, 32)
+    local function half(txt, color, order, cb)
+        local b = button(addRow, txt, color, order, cb); b.Size = UDim2.new(order == 1 and 0.65 or 0.35, -3, 1, 0); return b
+    end
+    half("➕  เพิ่มด่านนี้เข้าคิว", Theme.Accent, 1, function()
+        if not (queuePick.id and Settings.MapNames[queuePick.id]) then queuePick.id = mapIds()[1] end
+        if not queuePick.id then toast("ยังไม่มีด่านให้เลือก", Theme.Yellow); return end
+        table.insert(Settings.Playlist, queuePick.id)
+        if Settings.PlayIndex < 1 or Settings.PlayIndex > #Settings.Playlist then Settings.PlayIndex = 1 end
+        saveSettings(); refreshPlaylist()
+        toast("เพิ่ม " .. mapLabel(queuePick.id) .. " เป็นลำดับที่ " .. #Settings.Playlist, Theme.Green)
+        if mapCfg(queuePick.id).Macro == "" then toast("ด่านนี้ยังไม่ได้ตั้งมาโคร (หน้า Config)", Theme.Yellow) end
+    end)
+    half("🗑  ล้างคิว", Theme.CardHi, 2, function()
+        if Settings.PlayEnabled then toast("ปิดคิวก่อนค่อยล้าง", Theme.Yellow); return end
+        Settings.Playlist, Settings.PlayIndex = {}, 1; saveSettings(); refreshPlaylist(); toast("ล้างคิวแล้ว", Theme.Sub)
+    end)
+end
 local playlistFrame = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 3, Parent = queueCard }, { vlist(4) })
 
 local runCard = card(pPlay, 2, "ควบคุม")
@@ -1511,7 +1531,16 @@ refreshPlaylist = function()
         local f = new("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = cur and Theme.CardHi or Theme.Field, LayoutOrder = i, Parent = playlistFrame }, { corner(7) })
         if cur then stroke(Theme.Accent).Parent = f end
         local m = mapCfg(id).Macro
-        new("TextLabel", { Size = UDim2.new(1, -40, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1,
+        if i > 1 then
+            local up = new("TextButton", { Size = UDim2.new(0, 22, 0, 20), Position = UDim2.new(1, -52, 0.5, -10), BackgroundColor3 = Theme.Card, Text = "↑",
+                Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = Theme.Text, Parent = f }, { corner(5) })
+            up.MouseButton1Click:Connect(function()
+                Settings.Playlist[i], Settings.Playlist[i - 1] = Settings.Playlist[i - 1], Settings.Playlist[i]
+                if Settings.PlayIndex == i then Settings.PlayIndex = i - 1 elseif Settings.PlayIndex == i - 1 then Settings.PlayIndex = i end
+                saveSettings(); refreshPlaylist()
+            end)
+        end
+        new("TextLabel", { Size = UDim2.new(1, -66, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1,
             Text = (cur and "▶ " or "") .. i .. ". " .. mapLabel(id) .. "   •   " .. (m ~= "" and m or "⚠ ไม่มีมาโคร"),
             Font = cur and Enum.Font.GothamBold or Enum.Font.Gotham, TextSize = 11, TextColor3 = m ~= "" and Theme.Text or Theme.Yellow,
             TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
@@ -1519,7 +1548,9 @@ refreshPlaylist = function()
             Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Red, Parent = f }, { corner(5) })
         x.MouseButton1Click:Connect(function()
             table.remove(Settings.Playlist, i)
-            if Settings.PlayIndex > #Settings.Playlist then Settings.PlayIndex = 1 end
+            if i < Settings.PlayIndex then Settings.PlayIndex -= 1 end
+            if Settings.PlayIndex > #Settings.Playlist or Settings.PlayIndex < 1 then Settings.PlayIndex = 1 end
+            if #Settings.Playlist == 0 and Settings.PlayEnabled then Settings.PlayEnabled = false; saveSettings(); renderQueueBtn(); setPill() end
             saveSettings(); refreshPlaylist()
         end)
     end
@@ -1580,7 +1611,7 @@ local function replayInPlace()
                 task.wait(2)
                 setStatus("เกมเริ่มใหม่แล้ว • เล่นมาโครอีกครั้ง")
                 voteDifficulty(); applySpeed()
-                startPlaying()
+                if not State.Playing and not autoCountdown then startPlaying() end
                 return
             end
         end
@@ -2035,27 +2066,26 @@ main.Size = UDim2.new(0, WIN_W, 0, 0)
 tween(main, 0.35, { Size = UDim2.new(0, WIN_W, 0, WIN_H) })
 toast("Macro Studio v3 พร้อมใช้งาน", Theme.Accent)
 
-task.spawn(function()
-    -- รอให้รู้ว่าอยู่ Lobby หรือแมตช์
-    local ls = player:WaitForChild("leaderstats", 20)
-    if not ls then return end
-    task.wait(2)
-    if inMatch() then
+-- เข้าแมตช์แล้วเริ่มมาโครเอง: ตรวจด่านจากแผนที่จริง → ใช้มาโครที่ตั้งในหน้า Config ของด่านนั้น
+-- เรียกตอนเปิดสคริปต์ และเช็กซ้ำทุก 3 วิ (เปิดสคริปต์กลางแมตช์ / ตั้ง Config ทีหลัง / เกมเริ่มใหม่ในเซิร์ฟเดิม ก็เริ่มเอง)
+State.AutoStart = function(waitLong)
         -- รู้ด่านจากแผนที่จริง: ในแมตช์มีโมเดลชื่อด่านใน Workspace (เช่น Workspace.IsolatedDesert ที่มี PortalGun อยู่ข้างใน)
         -- แผนที่อาจโหลดช้า: รอได้ถึง 30 วิ ไม่งั้นจะใช้ชื่อด่านเก่าจากแมตช์ก่อน แล้วโหลดมาโครผิดด่าน
         local mapModel
-        for _ = 1, 60 do
+        for _ = 1, (waitLong and 60 or 1) do
             for _, c in ipairs(workspace:GetChildren()) do
                 if c:IsA("Model") and c:FindFirstChild("PortalGun") and c.Name ~= "CraftingStation" then mapModel = c; break end
             end
             if mapModel then break end
+            if not waitLong then break end
             setStatus("กำลังหาว่าอยู่ด่านไหน...")
             task.wait(0.5)
         end
         if not mapModel then
-            toast("หาแผนที่ด่านไม่เจอ • ไม่เล่นมาโคร Config กันเล่นผิดด่าน", Theme.Yellow)
-            Settings.PendingMap = ""
+            if waitLong then toast("หาแผนที่ด่านไม่เจอ • ไม่เล่นมาโคร Config กันเล่นผิดด่าน", Theme.Yellow) end
+            return
         end
+        if State.AutoFor == mapModel then return end -- แมตช์นี้จัดการไปแล้ว (เล่นแล้ว/ยกเลิกแล้ว)
         for _, c in ipairs(mapModel and { mapModel } or {}) do
             if c:IsA("Model") and c:FindFirstChild("PortalGun") and c.Name ~= "CraftingStation" then
                 if Settings.PendingMap ~= c.Name then
@@ -2079,13 +2109,13 @@ task.spawn(function()
             end
         end
         -- คิวเปิดอยู่ → คิวเป็นคนเลือกมาโคร (ตามด่านที่ตรวจเจอจริงด้านบน)
-        if Settings.PlayEnabled then startQueueHere(); return end
-        task.wait(1); voteDifficulty(); applySpeed()
+        if Settings.PlayEnabled then State.AutoFor = mapModel; startQueueHere(); return end
+        voteDifficulty(); applySpeed()
         -- เลือกมาโครที่จะเล่นเอง (ตรงด่านเท่านั้น):
         -- 1) ด่านนี้ตั้งมาโครในหน้า Config ไว้  2) เล่นอีกครั้งของด่านเดียวกัน  3) เปิด "เล่นมาโครล่าสุดเอง" ไว้
         local cfgMacro = Settings.PendingMap ~= "" and mapCfg(Settings.PendingMap).Macro or ""
         local which
-        if cfgMacro ~= "" then
+        if cfgMacro ~= "" and Settings.ConfigAutoStart then
             which = cfgMacro
         elseif Settings.ReplayActive and Settings.EndAction == "Replay" and Settings.ReplayMacro ~= "" and Settings.ReplayMap ~= "" and Settings.ReplayMap == Settings.PendingMap then
             which = Settings.ReplayMacro
@@ -2093,9 +2123,14 @@ task.spawn(function()
             which = Settings.LastMacro
         end
         if not which then
-            if Settings.PendingMap ~= "" then setStatus("ด่าน " .. mapLabel(Settings.PendingMap) .. " ยังไม่ได้ตั้งมาโคร (หน้า Config) • ไม่เล่นเอง") end
+            -- ยังไม่ตั้งมาโคร: บอกครั้งเดียว • ไปตั้งในหน้า Config ตอนนี้ก็ได้ จะเริ่มเองภายในไม่กี่วิ
+            if State.NoCfgFor ~= mapModel and Settings.PendingMap ~= "" then
+                State.NoCfgFor = mapModel
+                setStatus("ด่าน " .. mapLabel(Settings.PendingMap) .. (cfgMacro ~= "" and " มีมาโคร Config แต่ปิดเริ่มเองไว้" or " ยังไม่ได้ตั้งมาโคร (หน้า Config) • ตั้งตอนนี้ได้ จะเริ่มเอง"))
+            end
             return
         end
+        State.AutoFor = mapModel
         if not loadMacro(which) or #State.Macro == 0 then toast("โหลดมาโคร " .. which .. " ไม่ได้", Theme.Red); return end
         refreshMacroSelect(); refreshSteps()
         autoCountdown = true
@@ -2106,6 +2141,18 @@ task.spawn(function()
             task.wait(1)
         end
         if autoCountdown then autoCountdown = false; startPlaying() end
+end
+
+task.spawn(function()
+    -- รอให้รู้ว่าอยู่ Lobby หรือแมตช์
+    local ls = player:WaitForChild("leaderstats", 20)
+    if not ls then return end
+    task.wait(2)
+    if inMatch() then
+        State.AutoBusy = true
+        local ok, e = pcall(State.AutoStart, true)
+        State.AutoBusy = false
+        if not ok then warn("[Macro] เริ่มมาโครเอง error:", e) end
     elseif Settings.PlayEnabled then
         startQueueHere()
     elseif inLobby() and Settings.ReplayPending and Settings.PendingMap ~= "" then
@@ -2117,6 +2164,23 @@ task.spawn(function()
             task.wait(1)
         end
         if Settings.EndAction == "Replay" then openRoom(id) end
+    end
+end)
+
+-- เช็กซ้ำทุก 3 วิ: อยู่ในแมตช์ ยังไม่ได้เล่น → เริ่มมาโคร Config ของด่านนี้เอง
+task.spawn(function()
+    task.wait(8)
+    while gui.Parent do
+        task.wait(3)
+        local r = guiPath("HUD", "Results")
+        if r and r.Visible then
+            State.AutoFor, State.NoCfgFor = nil, nil -- แมตช์จบ: เกมใหม่ (Play Again ในเซิร์ฟเดิม) จะเริ่มเองได้อีก
+        elseif inMatch() and not State.Playing and not State.Recording and not autoCountdown and not State.AutoBusy then
+            State.AutoBusy = true
+            local ok, e = pcall(State.AutoStart, false)
+            State.AutoBusy = false
+            if not ok then warn("[Macro] เริ่มมาโครเอง error:", e) end
+        end
     end
 end)
 
