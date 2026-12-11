@@ -93,7 +93,7 @@ local Settings = {
     AntiAfk = true, FpsCap = false, AutoClaimPlaytime = false, AutoClaimPass = false, AutoDeclineTrade = false,
     -- Webhook
     Webhook = "", NotifyMatch = true, NotifyQueue = true,
-    ConfigAutoStart = true, -- เข้าด่านแล้วเริ่มมาโคร Config เอง
+    ConfigAutoStart = true, MapAlias = {}, PendingAt = 0, -- MapAlias: ชื่อแผนที่ในแมตช์ → ด่านในหน้า Config -- เข้าด่านแล้วเริ่มมาโคร Config เอง
     ResumeUntil = 0, ReplayMap = "", ReplayMacro = "", -- ทำงานต่อหลังย้ายเซิร์ฟเท่านั้น (เปิดสคริปต์เองใหม่ = คิว/เล่นซ้ำปิด)
 }
 
@@ -462,7 +462,7 @@ local function cycler(parent, order, prefix, getOptions, getValue, setValue, fmt
         { corner(8), stroke(Theme.Accent), new("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }) })
     new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder, Parent = list })
     local function show(v) return fmt and fmt(v) or tostring(v) end
-    local function render() b.Text = "  " .. prefix .. "  " .. show(getValue()) .. (list.Visible and "   ▴" or "   ▾") end
+    local function render() b.Text = "  " .. prefix .. "  " .. show(getValue()) .. (list.Visible and "   [ปิด]" or "   ▸") end
     local function build()
         for _, c in ipairs(list:GetChildren()) do if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end end
         local opts = getOptions()
@@ -472,7 +472,7 @@ local function cycler(parent, order, prefix, getOptions, getValue, setValue, fmt
         for i, v in ipairs(opts) do
             local on = v == getValue()
             local o = new("TextButton", { Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = on and Theme.Accent or Theme.Field, AutoButtonColor = false,
-                Text = "  " .. (on and "✓  " or "") .. show(v), Font = on and Enum.Font.GothamBold or Enum.Font.Gotham, TextSize = 11,
+                Text = "  " .. (on and "● " or "") .. show(v), Font = on and Enum.Font.GothamBold or Enum.Font.Gotham, TextSize = 11,
                 TextColor3 = on and Color3.new(1, 1, 1) or Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
                 LayoutOrder = i, Parent = list }, { corner(6) })
             o.MouseButton1Click:Connect(function()
@@ -760,7 +760,7 @@ local function openRoom(mapId, mode)
     end
     openRoomBusy = false
     if ok then
-        Settings.PendingMap, Settings.PendingDone = mapId, false
+        Settings.PendingMap, Settings.PendingDone, Settings.PendingAt = mapId, false, os.time()
         saveSettings()
         setStatus("ส่งคำสั่งเปิดห้อง " .. mapLabel(mapId) .. " แล้ว กำลังตรวจว่าเกมรับไหม...")
         -- ตรวจว่าเกมรับคำสั่งจริงไหม: ถ้ารับ แถบปาร์ตี้ (ปุ่ม LEAVE) จะขึ้นบนจอ
@@ -860,7 +860,7 @@ local dropdown = new("ScrollingFrame", { Size = UDim2.new(1, 0, 0, 0), Backgroun
     AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = false, LayoutOrder = 2, Parent = selCard }, { corner(8), stroke(), pad(4), vlist(3) })
 
 refreshMacroSelect = function()
-    selectBtn.Text = "  " .. (State.Name ~= "" and ("📁 " .. State.Name .. "  (" .. #State.Macro .. " ขั้น)") or "เลือกมาโคร") .. "  ▾"
+    selectBtn.Text = "  " .. (State.Name ~= "" and ("📁 " .. State.Name .. "  (" .. #State.Macro .. " ขั้น)") or "เลือกมาโคร") .. "  ▸"
 end
 local function closeDropdown() dropdown.Visible = false; dropdown.Size = UDim2.new(1, 0, 0, 0) end
 local function openDropdown()
@@ -1138,7 +1138,7 @@ end
 local function onMatchCall(args)
     if args[1] ~= "Choose" or type(args[2]) ~= "string" then return end
     local id = args[2]
-    Settings.PendingMap, Settings.PendingDone = id, false
+    Settings.PendingMap, Settings.PendingDone, Settings.PendingAt = id, false, os.time()
     if lastMapLabel and Settings.MapNames[id] ~= lastMapLabel then
         Settings.MapNames[id] = lastMapLabel
         -- ย้ายค่าที่ตั้งไว้กับชื่อชั่วคราว "label:<ชื่อบนปุ่ม>" มาไว้ที่ชื่อจริงในระบบ
@@ -1763,7 +1763,7 @@ startQueueHere = function()
     elseif inMatch() and not Settings.PendingDone and Settings.PendingMap ~= "" then
         local macroName = mapCfg(Settings.PendingMap).Macro
         if macroName == "" or not loadMacro(macroName) then
-            toast("ด่านนี้ยังไม่มีมาโคร", Theme.Yellow); return
+            toast("ด่าน " .. mapLabel(Settings.PendingMap) .. ": " .. (macroName == "" and "ยังไม่ได้ตั้งมาโคร (หน้า Config)" or ("ไม่เจอไฟล์มาโคร " .. macroName)), Theme.Yellow); return
         end
         refreshMacroSelect(); refreshSteps()
         task.spawn(function()
@@ -1941,7 +1941,7 @@ task.spawn(function()
             or (lastCost[m] and fails[m] >= 3 and cash >= lastCost[m] * 4)
             or (not lastCost[m] and fails[m] >= 5 and cash >= 50000) then
             maxed[m] = os.clock()
-            toast(unitNameOf(m) .. " อัปเต็มแล้ว ✓ ไปตัวอื่น", Theme.Accent2)
+            toast(unitNameOf(m) .. " อัปเต็มแล้ว • ไปตัวอื่น", Theme.Accent2)
         end
         return false
     end
@@ -2086,26 +2086,44 @@ State.AutoStart = function(waitLong)
             return
         end
         if State.AutoFor == mapModel then return end -- แมตช์นี้จัดการไปแล้ว (เล่นแล้ว/ยกเลิกแล้ว)
-        for _, c in ipairs(mapModel and { mapModel } or {}) do
-            if c:IsA("Model") and c:FindFirstChild("PortalGun") and c.Name ~= "CraftingStation" then
-                if Settings.PendingMap ~= c.Name then
-                    local prev = Settings.PendingMap
-                    if not Settings.MapNames[c.Name] and prev:sub(1, 6) == "label:" and Settings.MapNames[prev] then
-                        -- เปิดห้องจากด่านที่ยังใช้ชื่อชั่วคราว (เช่น label:A-212) → ผูกกับชื่อจริงในแมตช์ ย้ายมาโครที่ตั้งไว้มาด้วย
-                        local lbl = Settings.MapNames[prev]
-                        Settings.MapNames[prev] = nil
-                        Settings.MapNames[c.Name] = lbl
-                        if Settings.MapConfig[prev] then Settings.MapConfig[c.Name] = Settings.MapConfig[prev]; Settings.MapConfig[prev] = nil end
-                        for k, v in ipairs(Settings.Playlist) do if v == prev then Settings.Playlist[k] = c.Name end end
-                        if Settings.LobbyMap == prev then Settings.LobbyMap = c.Name end
-                        toast("จำด่าน: " .. lbl .. " = " .. c.Name, Theme.Accent2)
-                    elseif not Settings.MapNames[c.Name] then
-                        Settings.MapNames[c.Name] = c.Name
-                    end
-                    Settings.PendingMap = c.Name
-                    saveSettings(); refreshConfig(); pcall(function() mapCycler.Render(); refreshPlaylist() end)
+        do
+            -- จับคู่ชื่อแผนที่ในแมตช์ → ด่านในหน้า Config (ไม่ต้องตรงตัวอักษรเป๊ะ)
+            local cName = mapModel.Name
+            local function norm(x) return tostring(x):lower():gsub("[^%w]", "") end
+            local id = Settings.MapAlias[cName]
+            if id and not Settings.MapNames[id] then id = nil end
+            if not id and Settings.MapNames[cName] then id = cName end
+            if not id then
+                for k, lbl in pairs(Settings.MapNames) do
+                    if norm(k) == norm(cName) or norm(lbl) == norm(cName) then id = k; break end
                 end
-                break
+            end
+            local prev, recent = Settings.PendingMap, os.time() - (Settings.PendingAt or 0) < 900
+            if not id and prev:sub(1, 6) == "label:" and Settings.MapNames[prev] then
+                -- เปิดห้องจากด่านที่ยังใช้ชื่อชั่วคราว (เช่น label:A-212) → ผูกกับชื่อจริงในแมตช์ ย้ายมาโครที่ตั้งไว้มาด้วย
+                local lbl = Settings.MapNames[prev]
+                Settings.MapNames[prev] = nil
+                Settings.MapNames[cName] = lbl
+                if Settings.MapConfig[prev] then Settings.MapConfig[cName] = Settings.MapConfig[prev]; Settings.MapConfig[prev] = nil end
+                for k, v in ipairs(Settings.Playlist) do if v == prev then Settings.Playlist[k] = cName end end
+                if Settings.LobbyMap == prev then Settings.LobbyMap = cName end
+                toast("จำด่าน: " .. lbl .. " = " .. cName, Theme.Accent2)
+                id = cName
+            elseif not id and recent and prev ~= "" and Settings.MapNames[prev] then
+                -- ชื่อแผนที่ในแมตช์ไม่ตรงกับชื่อที่จำไว้ แต่เพิ่งเปิดห้องด่านนี้ → จำว่าเป็นด่านเดียวกัน
+                Settings.MapAlias[cName] = prev
+                toast("จำด่าน: แผนที่ " .. cName .. " = " .. mapLabel(prev), Theme.Accent2)
+                id = prev
+            elseif not id then
+                Settings.MapNames[cName] = cName
+                id = cName
+            end
+            State.InGameMap = cName
+            -- รีเฟรชหน้าจอเฉพาะตอนข้อมูลเปลี่ยน (ไม่งั้นช่องเลือกที่กางอยู่จะหุบเองทุก 3 วิ)
+            local sig = id .. "|" .. tostring(Settings.MapNames[id]) .. "|" .. tostring(Settings.MapAlias[cName])
+            if Settings.PendingMap ~= id or State.MapSig ~= sig then
+                Settings.PendingMap, State.MapSig = id, sig
+                saveSettings(); refreshConfig(); pcall(function() mapCycler.Render(); refreshPlaylist() end)
             end
         end
         -- คิวเปิดอยู่ → คิวเป็นคนเลือกมาโคร (ตามด่านที่ตรวจเจอจริงด้านบน)
@@ -2126,12 +2144,15 @@ State.AutoStart = function(waitLong)
             -- ยังไม่ตั้งมาโคร: บอกครั้งเดียว • ไปตั้งในหน้า Config ตอนนี้ก็ได้ จะเริ่มเองภายในไม่กี่วิ
             if State.NoCfgFor ~= mapModel and Settings.PendingMap ~= "" then
                 State.NoCfgFor = mapModel
-                setStatus("ด่าน " .. mapLabel(Settings.PendingMap) .. (cfgMacro ~= "" and " มีมาโคร Config แต่ปิดเริ่มเองไว้" or " ยังไม่ได้ตั้งมาโคร (หน้า Config) • ตั้งตอนนี้ได้ จะเริ่มเอง"))
+                setStatus("ด่าน " .. mapLabel(Settings.PendingMap) .. " (แผนที่ " .. tostring(State.InGameMap) .. ")" .. (cfgMacro ~= "" and " มีมาโคร Config แต่ปิดเริ่มเองไว้" or " ยังไม่ได้ตั้งมาโคร (หน้า Config) • ตั้งตอนนี้ได้ จะเริ่มเอง"))
             end
             return
         end
         State.AutoFor = mapModel
-        if not loadMacro(which) or #State.Macro == 0 then toast("โหลดมาโคร " .. which .. " ไม่ได้", Theme.Red); return end
+        if not loadMacro(which) then
+            toast("ไม่เจอไฟล์มาโคร \"" .. which .. "\" ในโฟลเดอร์ PortalTD_Macros • ลองกด ⟳ แล้วเลือกใน Config ใหม่", Theme.Red); return
+        end
+        if #State.Macro == 0 then toast("มาโคร " .. which .. " ว่าง (0 ขั้น) • อัดใหม่ก่อน", Theme.Red); return end
         refreshMacroSelect(); refreshSteps()
         autoCountdown = true
         for s = 5, 1, -1 do
