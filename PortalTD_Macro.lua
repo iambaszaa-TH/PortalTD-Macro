@@ -198,7 +198,24 @@ end
 -- กดปุ่ม GUI ของเกมแทนผู้เล่น (ใช้กับปุ่มที่ไม่รู้ชื่อคำขอ)
 local function clickButton(b)
     if not b then return false end
+    -- ปุ่มจริงอาจเป็นลูกข้างใน (เช่น Buttons.Again เป็น Frame แล้วมี ImageButton/TextButton ข้างใน)
+    if not b:IsA("GuiButton") then
+        local inner
+        for _, d in ipairs(b:GetDescendants()) do if d:IsA("GuiButton") then inner = d; break end end
+        if not inner then return false end
+        b = inner
+    end
     local done = false
+    -- จิ้มที่กลางปุ่มจริงๆ ด้วย (บางเกมไม่ฟังสัญญาณที่ยิงตรง)
+    pcall(function()
+        local vim = game:GetService("VirtualInputManager")
+        local inset = game:GetService("GuiService"):GetGuiInset()
+        local c = b.AbsolutePosition + b.AbsoluteSize / 2 + inset
+        vim:SendMouseButtonEvent(c.X, c.Y, 0, true, game, 0)
+        task.wait(0.05)
+        vim:SendMouseButtonEvent(c.X, c.Y, 0, false, game, 0)
+        done = true
+    end)
     if typeof(firesignal) == "function" then
         pcall(firesignal, b.Activated); pcall(firesignal, b.MouseButton1Click); done = true
     elseif typeof(getconnections) == "function" then
@@ -1346,6 +1363,14 @@ local function startPlaying()
             doStep(step)
             task.wait(0.15)
         end
+        -- ขั้นในมาโครครบแล้วแต่แมตช์ยังไม่จบ: ยังไม่ถือว่าจบ (อัปอัตโนมัติทำต่อจนตันทุกตัว) รอหน้าสรุปผลขึ้นก่อน
+        State.WaitingPlace, State.WaitingUpgrade = false, false
+        while State.Playing and inMatch() do
+            local r = guiPath("HUD", "Results")
+            if r and r.Visible then break end
+            if not Settings.AutoUpgrade then setStatus("มาโครครบทุกขั้น • รอแมตช์จบ...") end
+            task.wait(0.5)
+        end
         stopPlaying("เล่นครบทุกขั้นแล้ว ✅", true)
     end)
 end
@@ -1550,18 +1575,23 @@ onMacroFinished = function(finished)
             end
             if Settings.EndAction == "Replay" then
                 -- 1) หาปุ่ม Replay ของเกมแล้วกด (รอปุ่มขึ้นได้ถึง 20 วิ)
-                local deadline = os.clock() + 20
+                local deadline, pressed = os.clock() + 30, false
                 while os.clock() < deadline and gui.Parent do
+                    local r = guiPath("HUD", "Results")
+                    if pressed and not (r and r.Visible) then replayInPlace(); return end -- หน้าสรุปผลหายไป = เกมรับโหวตแล้ว
                     local b = resultsButton("Again")
                     if not (b and visibleOnScreen(b)) then b = findReplayButton() end
                     if b and clickButton(b) then
-                        toast("กดปุ่ม \"" .. (b:IsA("TextButton") and b.Text or b.Name) .. "\" ให้แล้ว", Theme.Green)
-                        replayInPlace()
-                        return
+                        if not pressed then toast("กด Play Again ให้แล้ว", Theme.Green) end
+                        pressed = true
+                        setStatus("เล่นอีกครั้ง: กด Play Again แล้ว • รอเกมเริ่มใหม่ / ย้ายเซิร์ฟ")
+                        task.wait(2) -- ยังเห็นหน้าสรุปผลอยู่ → กดซ้ำ (เผื่อกดแรกไม่ติด)
+                    else
+                        setStatus("เล่นอีกครั้ง: กำลังหาปุ่ม Play Again...")
+                        task.wait(1)
                     end
-                    setStatus("เล่นอีกครั้ง: กำลังหาปุ่ม Replay...")
-                    task.wait(1)
                 end
+                if pressed then replayInPlace(); return end
                 -- 2) ไม่เจอปุ่ม: กลับ Lobby แล้วเปิดด่านเดิม
                 Settings.ReplayPending = true; saveSettings()
                 toast("ไม่เจอปุ่ม Replay • กลับ Lobby แล้วเปิดด่านเดิม", Theme.Yellow)
@@ -1786,10 +1816,19 @@ task.spawn(function()
                 -- เลือกตัวใหม่ถ้ายังไม่มี / ตัวเดิมถูกขายไปแล้ว
                 if not (focus and focus.Parent) then
                     local pool = {}
-                    for _, m in ipairs(mine) do if not maxed[m] then table.insert(pool, m) end end
+                    for _, m in ipairs(mine) do
+                        -- ตัวที่คิดว่าเต็ม: กลับมาลองใหม่ทุก 60 วิ (เผื่อแค่เงินไม่พอ ไม่ได้เต็มจริง)
+                        if not maxed[m] or os.clock() - maxed[m] > 60 then table.insert(pool, m) end
+                    end
+                    if #pool == 0 and not maxed._all then
+                        maxed._all = true
+                        toast("อัปเต็มครบทุกตัวแล้ว (" .. #mine .. " ตัว) ✅", Theme.Green)
+                    end
+                    if #pool > 0 then maxed._all = nil end
+                    setStatus(#pool == 0 and ("อัปเต็มครบทุกตัวแล้ว " .. #mine .. " ตัว • รอแมตช์จบ") or ("อัปอัตโนมัติ: เหลือยังไม่เต็ม " .. #pool .. "/" .. #mine .. " ตัว"))
                     focus = #pool > 0 and pool[math.random(1, #pool)] or nil
                     lastCost, failsSinceUp, cashAtLastUp = (focus and costOf[focus]) or 0, 0, getCash()
-                    if focus then setStatus("อัปอัตโนมัติ: เลือก " .. unitNameOf(focus)) end
+                    if focus then setStatus("อัปอัตโนมัติ: " .. unitNameOf(focus) .. " • ยังไม่เต็ม " .. #pool .. "/" .. #mine .. " ตัว") end
                 end
                 if focus then
                     local before = getCash()
@@ -1799,6 +1838,7 @@ task.spawn(function()
                     if spent > 0 then
                         -- อัปได้ 1 ครั้งแล้ว → สุ่มตัวต่อไป
                         costOf[focus] = spent
+                        maxed[focus] = nil -- อัปได้ = ยังไม่เต็ม
                         lastCost, failsSinceUp, cashAtLastUp = spent, 0, getCash()
                         lastPicked, focus = focus, nil
                     else
@@ -1806,10 +1846,10 @@ task.spawn(function()
                         -- ถือว่าเต็มแล้ว: กดไม่ขึ้นหลายครั้ง ทั้งที่เงินมีมากกว่าราคาอัปครั้งก่อนเกิน 2 เท่า
                         -- (ยังไม่เคยอัปได้เลย: เงินเพิ่มขึ้นมาก แต่กดไม่ขึ้นเกิน 30 ครั้ง)
                         local cash = getCash()
-                        local looksMax = (lastCost > 0 and failsSinceUp >= 4 and cash >= lastCost * 2)
-                            or (lastCost == 0 and failsSinceUp >= 30 and cash > cashAtLastUp + 3000)
+                        local looksMax = (lastCost > 0 and failsSinceUp >= 10 and cash >= lastCost * 4)
+                            or (lastCost == 0 and failsSinceUp >= 40 and cash > cashAtLastUp + 8000)
                         if looksMax then
-                            maxed[focus] = true
+                            maxed[focus] = os.clock()
                             toast(unitNameOf(focus) .. " น่าจะอัปเต็มแล้ว • ข้ามตัวนี้", Theme.Accent2)
                             lastPicked, focus = focus, nil
                         end
