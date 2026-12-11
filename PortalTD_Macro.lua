@@ -21,6 +21,7 @@ local HttpService       = game:GetService("HttpService")
 local UserInputService  = game:GetService("UserInputService")
 local TweenService      = game:GetService("TweenService")
 local TeleportService   = game:GetService("TeleportService")
+local PathfindingService = game:GetService("PathfindingService")
 local VirtualUser       = game:GetService("VirtualUser")
 
 local player  = Players.LocalPlayer
@@ -65,6 +66,7 @@ local Settings = {
     -- Lobby
     LobbyMap = "IsolatedDesert", LobbyMode = "Normal", LobbySize = 1, LobbyFlag = true, AutoJoin = false,
     MapNames = { IsolatedDesert = "D-716" },
+    ConsolePos = {}, ConsoleSpots = {}, WarpToConsole = false, -- จุดเครื่องเลือกด่าน (จำเองอัตโนมัติ สูงสุด 5 จุด) -- วาร์ปไปเครื่องเลือกด่านแทนการเดิน -- จุดยืนหน้าเครื่องเลือกด่าน (กดจำในหน้า Main)
     -- Config รายด่าน: MapConfig[id] = { Macro = "" } (โหมดใช้ค่าจากหน้า Main)
     MapConfig = {},
     -- Play (คิวด่าน)
@@ -498,16 +500,124 @@ label(lobbyCard, "จำนวนผู้เล่น", 11, Theme.Sub, false, 4
 segmented(lobbyCard, 5, { 1, 2, 3, 4 }, nil, function() return Settings.LobbySize end, function(v) Settings.LobbySize = v; saveSettings() end, Theme.Accent2)
 toggle(lobbyCard, "ค่าที่ 4 ของคำขอเปิดห้อง", "ผลสแกนเป็นเปิด • ยังไม่ยืนยันว่าคืออะไร", Settings.LobbyFlag, 6, function(v) Settings.LobbyFlag = v; saveSettings() end)
 
+-- เดินไปจุดที่กำหนด (เดินจริงด้วยระบบหาเส้นทางของ Roblox ไม่ใช่วาร์ป)
+local function walkTo(target, timeout)
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not (hum and root) then return false end
+    local deadline = os.clock() + (timeout or 30)
+    local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+    local ok = pcall(function() path:ComputeAsync(root.Position, target) end)
+    local points = (ok and path.Status == Enum.PathStatus.Success) and path:GetWaypoints() or {}
+    if #points == 0 then points = { { Position = target, Action = Enum.PathWaypointAction.Walk } } end
+    for _, wp in ipairs(points) do
+        if os.clock() > deadline then break end
+        if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+        hum:MoveTo(wp.Position)
+        local t0 = os.clock()
+        while (root.Position - wp.Position).Magnitude > 3 and os.clock() - t0 < 4 and os.clock() < deadline do task.wait(0.1) end
+    end
+    return (root.Position - target).Magnitude < 8
+end
+-- จุดเครื่องเลือกด่าน: จำเองทุกครั้งที่จอเลือกด่านของเกมเด้งขึ้น (เดินไปเองตามปกติ)
+if Settings.ConsolePos[1] and #Settings.ConsoleSpots == 0 then table.insert(Settings.ConsoleSpots, Settings.ConsolePos) end
+local function myRoot() return player.Character and player.Character:FindFirstChild("HumanoidRootPart") end
+local function rememberSpot(pos)
+    for _, sp in ipairs(Settings.ConsoleSpots) do
+        if (tableToV3(sp) - pos).Magnitude < 12 then return false end
+    end
+    if #Settings.ConsoleSpots >= 5 then return false end
+    table.insert(Settings.ConsoleSpots, v3ToTable(pos)); saveSettings()
+    return true
+end
+local function spotTaken(pos)
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= player then
+            local r = pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
+            if r and (r.Position - pos).Magnitude < 7 then return true end
+        end
+    end
+    return false
+end
+local function nearConsole()
+    local root = myRoot()
+    if not root or #Settings.ConsoleSpots == 0 then return true end -- ยังไม่รู้จุด: ส่งคำสั่งไปเลย
+    local mc = guiPath("Frames", "MatchConsole")
+    if mc and mc.Visible then return true end
+    for _, sp in ipairs(Settings.ConsoleSpots) do
+        if (root.Position - tableToV3(sp)).Magnitude < 8 then return true end
+    end
+    return false
+end
+-- เลือกจุดที่ว่าง (ไม่มีคนอื่นยืน) ที่ใกล้ที่สุด
+local function pickSpot()
+    local root = myRoot()
+    if not root then return nil end
+    local best, bestD
+    for _, sp in ipairs(Settings.ConsoleSpots) do
+        local pos = tableToV3(sp)
+        if not spotTaken(pos) then
+            local d = (root.Position - pos).Magnitude
+            if not bestD or d < bestD then best, bestD = pos, d end
+        end
+    end
+    return best
+end
+
+local openRoomBusy = false
 local function openRoom(mapId, mode)
     if not MatchRemote then toast("ไม่พบ Remotes.Match", Theme.Red); return false end
     if not inLobby() then toast("ต้องอยู่ใน Lobby ก่อน", Theme.Yellow); return false end
+    if openRoomBusy then return false end
+    openRoomBusy = true
     mapId, mode = mapId or Settings.LobbyMap, mode or Settings.LobbyMode
+    -- ยังไม่ได้ยืนที่เครื่องเลือกด่าน → เดินไปก่อน
+    local spot = (not nearConsole()) and pickSpot() or nil
+    if not nearConsole() and not spot then
+        setStatus("❌ เครื่องเลือกด่านทุกจุดมีคนยืนอยู่ • รอสักครู่แล้วกดใหม่")
+        toast("เครื่องเลือกด่านไม่ว่าง", Theme.Yellow)
+        openRoomBusy = false
+        return false
+    end
+    if spot and Settings.WarpToConsole then
+        local root = myRoot()
+        if root then
+            setStatus("วาร์ปไปเครื่องเลือกด่าน (จุดที่ว่าง)...")
+            root.CFrame = CFrame.new(spot + Vector3.new(0, 1, 0))
+            task.wait(1.5)
+        end
+    end
+    if spot and not nearConsole() then
+        setStatus("กำลังเดินไปเครื่องเลือกด่าน (จุดที่ว่าง)...")
+        if not walkTo(spot, 30) then
+            setStatus("❌ เดินไปเครื่องเลือกด่านไม่ถึง • ลองเดินไปเองแล้วกดเปิดห้องอีกครั้ง")
+            toast("เดินไปไม่ถึงเครื่องเลือกด่าน", Theme.Red)
+            openRoomBusy = false
+            return false
+        end
+        task.wait(1.5) -- รอจอเลือกด่านของเกมเด้งขึ้น
+    end
+    openRoomBusy = false
     local ok = pcall(function() MatchRemote:FireServer("Choose", mapId, Settings.LobbySize, Settings.LobbyFlag, mode) end)
     if ok then
         Settings.PendingMap, Settings.PendingDone = mapId, false
         saveSettings()
-        setStatus("เปิดห้อง " .. mapLabel(mapId) .. " (" .. mode .. ") แล้ว รอเข้าด่าน...")
-        toast("เปิดห้อง " .. mapLabel(mapId) .. " • " .. Settings.LobbySize .. " คน", Theme.Green)
+        setStatus("ส่งคำสั่งเปิดห้อง " .. mapLabel(mapId) .. " แล้ว กำลังตรวจว่าเกมรับไหม...")
+        -- ตรวจว่าเกมรับคำสั่งจริงไหม: ถ้ารับ แถบปาร์ตี้ (ปุ่ม LEAVE) จะขึ้นบนจอ
+        task.spawn(function()
+            for _ = 1, 8 do
+                task.wait(0.5)
+                local party = guiPath("HUD", "Party")
+                if party and party.Visible then
+                    setStatus("✅ เปิดห้อง " .. mapLabel(mapId) .. " แล้ว • รอเข้าด่าน")
+                    toast("เปิดห้องสำเร็จ • " .. Settings.LobbySize .. " คน", Theme.Green)
+                    return
+                end
+            end
+            setStatus("❌ เกมไม่รับคำสั่งเปิดห้อง • เดินไปยืนที่เครื่องเลือกด่าน (จอเลือกด่านเด้งขึ้น) แล้วกดอีกครั้ง")
+            toast("เกมไม่รับคำสั่ง • ลองยืนที่เครื่องเลือกด่านก่อน", Theme.Red)
+        end)
     end
     return ok
 end
@@ -522,12 +632,42 @@ local function halfBtn(parent, txt, color, order, cb)
     b.Size = UDim2.new(0.5, -3, 1, 0)
     return b
 end
-halfBtn(lbBtns, "🚪 เปิดห้อง", Theme.Green, 1, function() openRoom() end)
+halfBtn(lbBtns, "🚪 เปิดห้อง", Theme.Green, 1, function() task.spawn(openRoom) end)
 halfBtn(lbBtns, "↩ ออกจากห้อง", Theme.CardHi, 2, function()
     if MatchRemote then pcall(function() MatchRemote:FireServer("Leave") end); toast("ออกจากห้องแล้ว", Theme.Yellow) end
 end)
 toggle(lobbyCard, "เปิดห้องเองเมื่ออยู่ใน Lobby", "ใช้ด่านที่เลือกด้านบน (ถ้าคิว Play ทำงานอยู่ จะใช้ด่านตามคิวแทน)", Settings.AutoJoin, 8, function(v) Settings.AutoJoin = v; saveSettings() end)
-label(lobbyCard, "เปิดห้องแล้วไม่มีอะไรเกิดขึ้น? ลองเดินไปยืนใกล้เครื่องเลือกด่านก่อน", 10, Theme.Sub, false, 9)
+local spotRow = hrow(lobbyCard, 9, 32)
+local spotLabel = new("TextLabel", { Size = UDim2.new(1, -96, 1, 0), BackgroundColor3 = Theme.Field, Text = "", Font = Enum.Font.GothamMedium, TextSize = 11,
+    TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1, Parent = spotRow },
+    { corner(8), new("UIPadding", { PaddingLeft = UDim.new(0, 10) }) })
+local function renderSpots() spotLabel.Text = "📍 รู้จักเครื่องเลือกด่าน " .. #Settings.ConsoleSpots .. "/5 จุด" end
+local clearSpotBtn = new("TextButton", { Size = UDim2.new(0, 90, 1, 0), BackgroundColor3 = Theme.CardHi, Text = "ล้างจุด", Font = Enum.Font.GothamBold,
+    TextSize = 11, TextColor3 = Theme.Text, LayoutOrder = 2, Parent = spotRow }, { corner(8) })
+clearSpotBtn.MouseButton1Click:Connect(function()
+    Settings.ConsoleSpots, Settings.ConsolePos = {}, {}; saveSettings(); renderSpots()
+    toast("ล้างจุดแล้ว • เดินไปเครื่องเลือกด่านอีกครั้งเพื่อจำใหม่", Theme.Yellow)
+end)
+renderSpots()
+-- จำเอง: ทุกครั้งที่จอเลือกด่านของเกมเด้งขึ้น จำตำแหน่งที่ยืนอยู่
+task.spawn(function()
+    local mc
+    for _ = 1, 40 do mc = guiPath("Frames", "MatchConsole"); if mc then break end; task.wait(0.5) end
+    if not mc then return end
+    mc:GetPropertyChangedSignal("Visible"):Connect(function()
+        if mc.Visible and not openRoomBusy then
+            local root = myRoot()
+            if root and rememberSpot(root.Position) then
+                renderSpots()
+                toast("จำเครื่องเลือกด่านจุดที่ " .. #Settings.ConsoleSpots .. " แล้ว", Theme.Accent2)
+            end
+        end
+    end)
+end)
+toggle(lobbyCard, "⚡ วาร์ปไปแทนการเดิน", "เร็วกว่าเดิน แต่เสี่ยงโดนระบบกันโกงจับมากกว่า • ปิด = เดินไปเอง", Settings.WarpToConsole, 10, function(v)
+    Settings.WarpToConsole = v; saveSettings()
+end)
+label(lobbyCard, "จำเครื่องเลือกด่านเองตอนจอเลือกด่านเด้งขึ้น (ครบ 5 จุด) • เปิดห้องแล้วจะพาไปจุดที่ว่างใกล้สุด จุดไหนมีคนยืนจะข้ามไป", 10, Theme.Sub, false, 11)
 
 local diffCard = card(pMain, 3, "ระดับความยาก", "โหวตให้เองเมื่อเข้าแมตช์ ใช้กับทุกด่าน • \"เลือกเอง\" = สคริปต์ไม่โหวต ให้ผู้เล่นกดเลือกในเกมเอง")
 segmented(diffCard, 1, DIFFS, DIFF_TH, function() return Settings.Difficulty end, function(v)
