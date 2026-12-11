@@ -27,7 +27,16 @@ local VirtualUser       = game:GetService("VirtualUser")
 local player  = Players.LocalPlayer
 local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
 if not Remotes then
-    warn("[Macro] ไม่พบ ReplicatedStorage.Remotes - รันในเกม Portal TD หรือยัง?")
+    -- ไม่มี Remotes = ไม่ใช่ Lobby/แมตช์ (เช่น หน้า AFK) → พากลับ Lobby ถ้าระบบอัตโนมัติเปิดอยู่
+    local ok, raw = pcall(function() return readfile("PortalTD_Macros/_settings.json") end)
+    local cfg = ok and select(2, pcall(function() return HttpService:JSONDecode(raw) end)) or {}
+    if type(cfg) == "table" and (cfg.AutoJoin or cfg.PlayEnabled or cfg.ReplayActive or cfg.ReplayPending) then
+        warn("[Macro] อยู่นอก Lobby/แมตช์ (หน้า AFK?) • กำลังพากลับ Lobby")
+        task.wait(3)
+        pcall(function() game:GetService("TeleportService"):Teleport(104878134776671, player) end)
+    else
+        warn("[Macro] ไม่พบ ReplicatedStorage.Remotes - รันในเกม Portal TD หรือยัง?")
+    end
     return
 end
 
@@ -63,6 +72,8 @@ local Settings = {
     -- มาโคร
     Mode = "Hybrid", LastMacro = "", Difficulty = "", AutoPlay = false,
     NearbyFallback = false, NearbyRadius = 5,
+    PlaceFirst = false, PlaceOrder = "Record", -- วางให้ครบก่อน: วางทุกตัวทันทีที่เงินพอ ไม่รอเวลาที่อัดไว้ แล้วค่อยทำขั้นอื่น
+    NearbyOrder = "Mix", -- วางจุดใกล้เคียง: Mix = กระจายสลับ ไกล/ใกล้/ทุกทิศ • Far = วงนอกก่อน • Near = วงในก่อน
     AutoUpgrade = false, AutoUpOrder = "Focus", -- อัปทุกตัวเองเมื่อเงินพอ ไม่รอลำดับในมาโคร
     FastUpgrade = false, EarlySec = 3, UpDelay = 1, -- อัปเร็วขึ้น: ทำขั้นอัปก่อนเวลาที่บันทึก X วิ และอัปทันทีที่เงินพอ (ไม่ใช้ราคาที่บันทึกไว้)
     -- Lobby
@@ -96,7 +107,14 @@ do
             end
         end
     end
+    -- ด่านทั้งหมดในเกม (จากจอเลือกด่าน) ใส่ไว้ตั้งแต่แรก หน้า Config จะได้ตั้งมาโครได้ครบทุกด่านเลย
+    -- รู้ชื่อในระบบแล้ว: D-716 = IsolatedDesert • ด่านอื่นใช้ชื่อชั่วคราว จะเปลี่ยนเป็นชื่อจริงเองตอนเปิดห้องครั้งแรก
     if not Settings.MapNames.IsolatedDesert then Settings.MapNames.IsolatedDesert = "D-716" end
+    local have = {}
+    for _, lbl in pairs(Settings.MapNames) do have[lbl] = true end
+    for _, lbl in ipairs({ "D-716", "A-212", "C-137", "T-1126", "S-707", "P-616" }) do
+        if not have[lbl] then Settings.MapNames["label:" .. lbl] = lbl end
+    end
 end
 
 ----------------------------------------------------------------------
@@ -116,7 +134,9 @@ local function leaderstat(name)
 end
 local function getCash() local c = leaderstat("Cash"); return c and c.Value or 0 end
 local function inMatch() return leaderstat("Cash") ~= nil end
-local function inLobby() return leaderstat("Coins") ~= nil and leaderstat("Cash") == nil end
+local function inLobby() return game.PlaceId == 104878134776671 and leaderstat("Coins") ~= nil and leaderstat("Cash") == nil end
+-- หน้า AFK ของเกม = โลกแยก PlaceId 71704178462267 (จากผลสแกน: Lobby มีป๊อปอัป Frames.AfkPrompt → กด GO → Remotes.AfkTravel "Entered")
+local function inAfkWorld() return game.PlaceId == 71704178462267 or (game.PlaceId ~= 104878134776671 and leaderstat("Cash") == nil) end
 
 local function v3ToTable(v) return { v.X, v.Y, v.Z } end
 local function tableToV3(t) return Vector3.new(t[1], t[2], t[3]) end
@@ -161,7 +181,13 @@ local function mapLabel(id) return Settings.MapNames[id] or id end
 local function mapIds()
     local ids = {}
     for id in pairs(Settings.MapNames) do table.insert(ids, id) end
-    table.sort(ids, function(a, b) return mapLabel(a) < mapLabel(b) end)
+    -- เรียงตามลำดับในจอเลือกด่านของเกม (เลข 1-6 ในหน้า Config ตรงกับในเกม)
+    local rank = { ["D-716"] = 1, ["A-212"] = 2, ["C-137"] = 3, ["T-1126"] = 4, ["S-707"] = 5, ["P-616"] = 6 }
+    table.sort(ids, function(a, b)
+        local ra, rb = rank[mapLabel(a)] or 99, rank[mapLabel(b)] or 99
+        if ra ~= rb then return ra < rb end
+        return mapLabel(a) < mapLabel(b)
+    end)
     return ids
 end
 local function mapCfg(id)
@@ -834,6 +860,13 @@ local fastCard = card(pMacro, 5, "⚡ อัปเร็วขึ้น", "ใ�
 toggle(fastCard, "เปิดใช้งาน", nil, Settings.FastUpgrade, 1, function(v) Settings.FastUpgrade = v; saveSettings() end)
 stepper(fastCard, 2, "อัปก่อนเวลาเดิม (วินาที)", function() return Settings.EarlySec end, function(v) Settings.EarlySec = v; saveSettings() end, 0, 5)
 stepper(fastCard, 3, "หน่วงหลังอัปสำเร็จ (วินาที)", function() return Settings.UpDelay end, function(v) Settings.UpDelay = v; saveSettings() end, 0, 5)
+segmented(nearCard, 3, { "Mix", "Far", "Near" }, { Mix = "กระจายสลับ", Far = "ไกลก่อน", Near = "ใกล้ก่อน" }, function() return Settings.NearbyOrder end, function(v)
+    Settings.NearbyOrder = v; saveSettings()
+end)
+toggle(fastCard, "🚀 วางให้ครบก่อน", "วางทุกตัวทันทีที่เงินพอ ไม่รอเวลาที่อัดไว้ แล้วค่อยอัป/ขั้นอื่นตามเวลา", Settings.PlaceFirst, 6, function(v) Settings.PlaceFirst = v; saveSettings() end)
+segmented(fastCard, 7, { "Record", "Afford", "Random" }, { Record = "ตามลำดับที่อัด", Afford = "ตัวถูกก่อน", Random = "สุ่มลำดับ" }, function() return Settings.PlaceOrder end, function(v)
+    Settings.PlaceOrder = v; saveSettings()
+end)
 toggle(fastCard, "🔁 อัปทุกตัวอัตโนมัติ", "ไม่รอลำดับในมาโคร: ตัวไหนเงินพออัปตัวนั้นเลย (หยุดชั่วคราวตอนมาโครรอวาง/อัปตามลำดับ)", Settings.AutoUpgrade, 4, function(v)
     Settings.AutoUpgrade = v; saveSettings()
 end)
@@ -1117,6 +1150,16 @@ local function nearbyOffsets(radius)
         end
         ring += 1
     end
+    if Settings.NearbyOrder == "Mix" then
+        -- กระจายสลับ: ไกล/ใกล้/บน/ล่าง/ซ้าย/ขวา ปนกัน • ใช้ seed คงที่ ลำดับเดิมทุกรอบ
+        local rng = Random.new(716)
+        for k = #list, 2, -1 do local j = rng:NextInteger(1, k); list[k], list[j] = list[j], list[k] end
+    elseif Settings.NearbyOrder ~= "Near" then
+        -- ไกลก่อน: วงนอกสุดก่อน
+        local rev = {}
+        for k = #list, 1, -1 do table.insert(rev, list[k]) end
+        list = rev
+    end
     return list
 end
 local function towerForStep(step)
@@ -1159,6 +1202,7 @@ local function doStep(step)
     local mode, cost = Settings.Mode, step.Cost or 0
     local fastUp = Settings.FastUpgrade and step.Action == "Upgrade"
     if step.Action == "Place" then State.WaitingPlace = true end -- กันอัปอัตโนมัติแย่งเงินตอนรอวาง
+    if Settings.PlaceFirst and step.Action == "Place" then mode = "Money" end -- วางให้ครบก่อน: รอแค่เงิน ไม่รอเวลา
     if not fastUp and mode ~= "Time" and cost > 0 and not waitCash(cost) then State.WaitingPlace = false; return end
     if step.Action == "Place" and R.Place then
         local pos, placed = tableToV3(step.Pos), nil
@@ -1259,8 +1303,36 @@ local function startPlaying()
     setPill()
     toast("เริ่มเล่น " .. State.Name .. " (" .. MODE_TH[Settings.Mode] .. ")", Theme.Green)
     task.spawn(function()
+        -- ช่วงที่ 1 (เปิด "วางให้ครบก่อน"): วางทุกตัวทันทีที่เงินพอ ไม่รอเวลาที่อัดไว้
+        local skip = {}
+        if Settings.PlaceFirst then
+            local pending = {}
+            for i, st in ipairs(State.Macro) do if st.Action == "Place" then table.insert(pending, i) end end
+            if Settings.PlaceOrder == "Random" then
+                for k = #pending, 2, -1 do local j = math.random(1, k); pending[k], pending[j] = pending[j], pending[k] end
+            end
+            while State.Playing and #pending > 0 do
+                local pick = 1
+                if Settings.PlaceOrder == "Afford" then
+                    -- ตัวที่ราคาถูกสุด (จากที่อัดไว้) ก่อน เงินจะได้พอเร็ว
+                    for k = 2, #pending do
+                        if (State.Macro[pending[k]].Cost or 0) < (State.Macro[pending[pick]].Cost or 0) then pick = k end
+                    end
+                end
+                local i = table.remove(pending, pick)
+                local st = State.Macro[i]
+                State.StepIndex = i
+                setStatus("วางให้ครบก่อน (เหลือ " .. #pending .. ") → " .. stepText(i, st))
+                refreshSteps()
+                doStep(st)
+                skip[i] = true
+                task.wait(0.1)
+            end
+        end
+        -- ช่วงที่ 2: ขั้นที่เหลือตามเวลาที่อัดไว้
         for i, step in ipairs(State.Macro) do
             if not State.Playing then return end
+            if skip[i] then continue end
             State.StepIndex = i
             if Settings.Mode ~= "Money" then
                 local due = (step.Time or 0) - ((Settings.FastUpgrade and step.Action == "Upgrade") and Settings.EarlySec or 0)
@@ -1282,7 +1354,7 @@ playBtn = button(testCard, "▶  เล่นมาโคร", Theme.Green, 5, s
 ----------------------------------------------------------------------
 -- CONFIG: มาโครประจำแต่ละด่าน
 ----------------------------------------------------------------------
-card(pConfig, 1, "มาโครประจำด่าน", "เลือกมาโครให้แต่ละด่าน เข้าด่านนั้นเมื่อไร มาโครจะเล่นเอง • โหมด ความยาก ความเร็ว ใช้ค่าจากหน้า Main • ด่านใหม่จะขึ้นเองหลังกด OPEN PORTAL ด้วยมือ")
+card(pConfig, 1, "มาโครประจำด่าน", "ครบทั้ง 6 ด่านแล้ว ตั้งมาโครรอไว้ได้เลย เข้าด่านนั้นเมื่อไร มาโครจะเล่นเอง • ด่านที่ยังขึ้น (ชื่อชั่วคราว) จะผูกชื่อจริงเองตอนเข้าด่านครั้งแรก มาโครที่ตั้งไว้ย้ายตามไปด้วย")
 local configList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2, Parent = pConfig }, { vlist(8) })
 
 refreshConfig = function()
@@ -1291,7 +1363,7 @@ refreshConfig = function()
     table.insert(macros, 1, "")
     for i, id in ipairs(mapIds()) do
         local cfg = mapCfg(id)
-        local c = card(configList, i, i .. ".  " .. mapLabel(id), id)
+        local c = card(configList, i, i .. ".  " .. mapLabel(id), id:sub(1, 6) == "label:" and "(ชื่อชั่วคราว • ผูกเองตอนเข้าด่านครั้งแรก)" or id)
         cycler(c, 1, "🎬 มาโคร:", function() return macros end, function() return cfg.Macro end,
             function(v) cfg.Macro = v; saveSettings(); refreshPlaylist() end, function(v) return v ~= "" and v or "(ยังไม่ตั้ง)" end)
     end
@@ -1863,9 +1935,21 @@ task.spawn(function()
         for _, c in ipairs(workspace:GetChildren()) do
             if c:IsA("Model") and c:FindFirstChild("PortalGun") and c.Name ~= "CraftingStation" then
                 if Settings.PendingMap ~= c.Name then
+                    local prev = Settings.PendingMap
+                    if not Settings.MapNames[c.Name] and prev:sub(1, 6) == "label:" and Settings.MapNames[prev] then
+                        -- เปิดห้องจากด่านที่ยังใช้ชื่อชั่วคราว (เช่น label:A-212) → ผูกกับชื่อจริงในแมตช์ ย้ายมาโครที่ตั้งไว้มาด้วย
+                        local lbl = Settings.MapNames[prev]
+                        Settings.MapNames[prev] = nil
+                        Settings.MapNames[c.Name] = lbl
+                        if Settings.MapConfig[prev] then Settings.MapConfig[c.Name] = Settings.MapConfig[prev]; Settings.MapConfig[prev] = nil end
+                        for k, v in ipairs(Settings.Playlist) do if v == prev then Settings.Playlist[k] = c.Name end end
+                        if Settings.LobbyMap == prev then Settings.LobbyMap = c.Name end
+                        toast("จำด่าน: " .. lbl .. " = " .. c.Name, Theme.Accent2)
+                    elseif not Settings.MapNames[c.Name] then
+                        Settings.MapNames[c.Name] = c.Name
+                    end
                     Settings.PendingMap = c.Name
-                    if not Settings.MapNames[c.Name] then Settings.MapNames[c.Name] = c.Name end
-                    saveSettings(); refreshConfig()
+                    saveSettings(); refreshConfig(); pcall(function() mapCycler.Render(); refreshPlaylist() end)
                 end
                 break
             end
@@ -1905,6 +1989,69 @@ task.spawn(function()
             return
         end
         task.wait(3)
+    end
+end)
+
+-- ออกจากหน้า AFK อัตโนมัติ: เกมส่งผู้เล่นที่ยืนนิ่งนานๆ ไปโลก AFK → กดปุ่ม LOBBY ให้ (ไม่ได้ค่อยย้ายเซิร์ฟเอง)
+task.spawn(function()
+    task.wait(5)
+    while gui.Parent do
+        if inAfkWorld() and (Settings.AutoJoin or Settings.PlayEnabled or Settings.ReplayActive or Settings.ReplayPending) then
+            setStatus("อยู่หน้า AFK • กำลังกลับ Lobby...")
+            local pg, clicked = player:FindFirstChild("PlayerGui"), false
+            if pg then
+                for _, b in ipairs(pg:GetDescendants()) do
+                    if b:IsA("GuiButton") and visibleOnScreen(b) then
+                        local t = b:IsA("TextButton") and b.Text or ""
+                        if t == "" then local l = b:FindFirstChildWhichIsA("TextLabel", true); t = l and l.Text or "" end
+                        if t:lower():find("lobby") or b.Name:lower():find("lobby") then
+                            clicked = clickButton(b); break
+                        end
+                    end
+                end
+            end
+            task.wait(clicked and 10 or 1)
+            if inAfkWorld() then teleportLobby() end
+            task.wait(20)
+        else
+            task.wait(3)
+        end
+    end
+end)
+
+-- กันโดนส่งไปหน้า AFK (1): ป๊อปอัปชวนไป AFK (Frames.AfkPrompt) เด้งใน Lobby → ปิดให้ ไม่กด GO
+task.spawn(function()
+    while gui.Parent do
+        task.wait(1)
+        local prompt = guiPath("Frames", "AfkPrompt")
+        if prompt and prompt.Visible and inLobby() and (Settings.AutoJoin or Settings.PlayEnabled or Settings.ReplayActive or Settings.ReplayPending) then
+            local closeBtn
+            for _, b in ipairs(prompt:GetDescendants()) do
+                if b:IsA("GuiButton") and b.Name ~= "Go" then
+                    local n = (b.Name .. " " .. (b:IsA("TextButton") and b.Text or "")):lower()
+                    local t = (b:IsA("TextButton") and b.Text or ""):lower()
+                    if n:find("close") or n:find("cancel") or n:find("no thanks") or b.Name:lower() == "no" or t == "no" or t == "x" or b.Name:lower() == "x" or n:find("back") then closeBtn = b; break end
+                end
+            end
+            closeBtn = closeBtn or guiPath("Frames", "Backdrop")
+            if closeBtn and clickButton(closeBtn) then
+                setStatus("ปิดป๊อปอัปชวนไปหน้า AFK ให้แล้ว")
+            else
+                prompt.Visible = false -- กดไม่ได้: ซ่อนป๊อปอัปไว้ก่อน
+            end
+            task.wait(2)
+        end
+    end
+end)
+
+-- กันโดนส่งไปหน้า AFK (2): ตอนรอใน Lobby (ระบบอัตโนมัติเปิดอยู่) ให้ตัวละครกระโดดเบาๆ ทุก 90 วิ
+task.spawn(function()
+    while gui.Parent do
+        task.wait(90)
+        if Settings.AntiAfk and inLobby() and (Settings.AutoJoin or Settings.PlayEnabled) then
+            local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+            if hum then hum.Jump = true end
+        end
     end
 end)
 
