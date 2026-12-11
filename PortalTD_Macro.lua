@@ -361,7 +361,7 @@ grad(logo, 45)
 new("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "P", Font = Enum.Font.GothamBlack, TextSize = 17, TextColor3 = Color3.new(1, 1, 1), Parent = logo })
 new("TextLabel", { Size = UDim2.new(0, 200, 0, 18), Position = UDim2.new(0, 48, 0, 6), BackgroundTransparency = 1, Text = "Macro Studio",
     Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, Parent = header })
-local subTitle = new("TextLabel", { Size = UDim2.new(0, 220, 0, 14), Position = UDim2.new(0, 48, 0, 24), BackgroundTransparency = 1, Text = "Portal Tower Defense • v3",
+local subTitle = new("TextLabel", { Size = UDim2.new(0, 220, 0, 14), Position = UDim2.new(0, 48, 0, 24), BackgroundTransparency = 1, Text = "Portal Tower Defense • v3.8 (12 ธ.ค. 04:10)",
     Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, Parent = header })
 end
 local pill = new("TextLabel", { Size = UDim2.new(0, 96, 0, 22), Position = UDim2.new(1, -172, 0.5, -12), BackgroundColor3 = Theme.CardHi,
@@ -2304,7 +2304,7 @@ if Settings.LastMacro ~= "" then loadMacro(Settings.LastMacro) end
 refreshMacroSelect(); refreshSteps(); refreshConfig(); refreshPlaylist(); renderQueueBtn(); setPill()
 main.Size = UDim2.new(0, WIN_W, 0, 0)
 tween(main, 0.35, { Size = UDim2.new(0, WIN_W, 0, WIN_H) })
-toast("Macro Studio v3 พร้อมใช้งาน", Theme.Accent)
+toast("Macro Studio v3.8 (12 ธ.ค. 04:10) พร้อมใช้งาน", Theme.Accent)
 if Settings.PlayEnabled and #Settings.Playlist > 0 then
     toast("คิวทำต่อจากเซิร์ฟก่อน • ด่าน " .. Settings.PlayIndex .. "/" .. #Settings.Playlist, Theme.Accent2)
 end
