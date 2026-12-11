@@ -88,6 +88,7 @@ local Settings = {
     EndAction = "Lobby", ReplayPending = false, ReplayActive = false, -- จบแมตช์: Lobby / Replay / None
     -- Misc
     GameSpeed = 0, -- 0 = เลือกเอง / 1 / 1.5 / 2
+    DiffDelay = 2, SpeedDelay = 2, -- หน้าโหวตความยากขึ้น → รอกี่วิแล้วเลือก • โหวตเสร็จ → รอกี่วิแล้วตั้งความเร็ว
     UiScale = 0,
     ReopenOnTeleport = true, -- ย้ายเซิร์ฟแล้วเปิดสคริปต์ต่อเอง (ไม่ต้องตั้ง Autoexecute) -- ขนาดหน้าต่าง (0 = อัตโนมัติ)
     AntiAfk = true, FpsCap = false, AutoClaimPlaytime = false, AutoClaimPass = false, AutoDeclineTrade = false,
@@ -825,6 +826,8 @@ segmented(diffCard, 1, DIFFS, DIFF_TH, function() return Settings.Difficulty end
     Settings.Difficulty = v; saveSettings()
     if v ~= "" and inMatch() and R.Difficulty then pcall(function() R.Difficulty:FireServer(v) end); toast("โหวต " .. v .. " แล้ว", Theme.Accent2) end
 end, Theme.Accent2)
+stepper(diffCard, 2, "หน้าโหวตขึ้นแล้ว รอกี่วิค่อยเลือก (0-15)", function() return Settings.DiffDelay end, function(v) Settings.DiffDelay = v; saveSettings() end, 0, 15)
+label(diffCard, "เลือกให้เองทุกแมตช์ ไม่ต้องมีมาโคร • กดการ์ดในหน้าโหวตให้ และกดซ้ำจนหน้าโหวตหายไป", 10, Theme.Sub, false, 3)
 
 local endCard = card(pMain, 4, "เมื่อเล่นจบ", "หลังมาโครเล่นครบทุกขั้น • ถ้าคิว Play ทำงานอยู่ คิวจะเป็นคนเลือกด่านต่อไปแทน")
 segmented(endCard, 1, { "Lobby", "Replay", "None" }, { Lobby = "⌂ กลับ Lobby", Replay = "↻ เล่นอีกครั้ง", None = "ไม่ทำอะไร" },
@@ -841,6 +844,7 @@ segmented(speedCard, 1, { 0, 1, 1.5, 2 }, { [0] = "เลือกเอง", [1
     Settings.GameSpeed = v; saveSettings()
     if v > 0 and inMatch() and R.Speed then pcall(function() R.Speed:FireServer(v) end); toast("ความเร็ว " .. v .. "x", Theme.Accent) end
 end)
+stepper(speedCard, 2, "หลังเลือกความยาก รอกี่วิค่อยตั้งความเร็ว (0-15)", function() return Settings.SpeedDelay end, function(v) Settings.SpeedDelay = v; saveSettings() end, 0, 15)
 
 end
 ----------------------------------------------------------------------
@@ -1991,6 +1995,69 @@ task.spawn(function()
             if not State.Playing then maxed, lastCost, fails, allMaxedSaid = {}, {}, {}, false end -- จบแมตช์: เริ่มนับใหม่รอบหน้า
             task.wait(0.5)
         end
+    end
+end)
+
+-- หน้าโหวตความยาก (HUD.DifficultyVote.Panel.Cards): ขึ้นเมื่อไร รอตามที่ตั้ง แล้วเลือกให้เอง (ไม่ต้องมีมาโคร)
+-- กดการ์ด + ส่งโหวตตรง ซ้ำทุก 2 วิจนหน้าโหวตหาย → แล้วตั้งความเร็วเกม
+task.spawn(function()
+    local seenAt, lastTry, tries, voted = nil, 0, 0, false
+    while gui.Parent do
+        task.wait(0.4)
+        local ok, e = pcall(function()
+            local dv = guiPath("HUD", "DifficultyVote")
+            local open = dv and visibleOnScreen(dv)
+            local want = Settings.Difficulty
+            if open and inMatch() and want ~= "" then
+                seenAt = seenAt or os.clock()
+                local left = Settings.DiffDelay - (os.clock() - seenAt)
+                if left > 0 then setStatus("หน้าโหวตความยาก: จะเลือก " .. want .. " ใน " .. math.ceil(left) .. " วิ"); return end
+                if os.clock() - lastTry < 2 or tries >= 15 then return end
+                lastTry, tries = os.clock(), tries + 1
+                -- 1) กดการ์ดความยากในหน้าโหวต (หาจากชื่อการ์ด หรือข้อความบนการ์ด)
+                local cards = dv:FindFirstChild("Panel") and dv.Panel:FindFirstChild("Cards")
+                local target
+                if cards then
+                    local w = want:lower()
+                    for _, c in ipairs(cards:GetChildren()) do
+                        if c:IsA("GuiObject") then
+                            local hit = c.Name:lower():find(w, 1, true)
+                            if not hit then
+                                for _, d in ipairs(c:GetDescendants()) do
+                                    if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text:lower():find(w, 1, true) then hit = true; break end
+                                end
+                            end
+                            if hit then target = c; break end
+                        end
+                    end
+                end
+                if target then clickButton(target) end
+                -- 2) ส่งโหวตตรง (สำรอง)
+                if R.Difficulty then pcall(function() R.Difficulty:FireServer(want) end) end
+                -- 3) ปุ่มยืนยัน/โหวต ถ้ามี
+                for _, d in ipairs(dv:GetDescendants()) do
+                    if d:IsA("GuiButton") and visibleOnScreen(d) then
+                        local t = ((d:IsA("TextButton") and d.Text or "") .. " " .. d.Name):lower()
+                        if t:find("confirm", 1, true) or t:find("vote", 1, true) or t:find("ready", 1, true) or t:find("start", 1, true) then clickButton(d); break end
+                    end
+                end
+                voted = true
+                setStatus("เลือกความยาก " .. want .. " แล้ว (ครั้งที่ " .. tries .. ") • รอหน้าโหวตปิด")
+            elseif not open then
+                if voted then
+                    voted = false
+                    toast("เลือกความยาก " .. want .. " แล้ว", Theme.Accent2)
+                    if Settings.GameSpeed > 0 then
+                        task.delay(Settings.SpeedDelay, function()
+                            applySpeed(); task.wait(3); applySpeed() -- ส่งซ้ำอีกครั้งเผื่อครั้งแรกเกมยังไม่รับ
+                            toast("ตั้งความเร็ว " .. Settings.GameSpeed .. "x", Theme.Accent)
+                        end)
+                    end
+                end
+                seenAt, tries = nil, 0
+            end
+        end)
+        if not ok then warn("[Macro] โหวตความยาก error:", e) end
     end
 end)
 
