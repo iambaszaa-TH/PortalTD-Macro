@@ -1,305 +1,1557 @@
 --[[
-    PortalTD_Scanner - สคริปต์ตรวจข้อมูลเกม (ใช้ครั้งเดียวเพื่อหาข้อมูล)
-    วิธีใช้:
-      1) เข้าแมตช์ Portal TD แล้วรันสคริปต์นี้
-      2) เล่นตามปกติ: วางยูนิต / อัปเกรด / ขาย / ข้ามเวฟ / เปลี่ยนโหมดเป้า อย่างละ 1-2 ครั้ง
-      3) เล่นจนจบแมตช์ (ชนะหรือแพ้ก็ได้)
-      4) เปิดไฟล์ PortalTD_Scan.txt ในโฟลเดอร์ workspace ของ executor แล้วส่งมา
-         (ถ้า executor ไม่มีระบบไฟล์ ให้ก๊อปข้อความจาก console แทน กด F9)
-         หรือใส่ WEBHOOK_URL ด้านล่าง ผลจะเด้งเข้าช่อง Discord ของคุณเองทุก 30 วินาที
+    PortalTD Macro Studio v3 - Portal Tower Defense
+    แท็บ: Main (Lobby) • Macro • Config • Play (คิวด่าน) • Misc • Webhook
+
+    ข้อมูลเกม (จากผลสแกน 11/12/2026):
+      ในแมตช์ : PlaceTower / UpgradeTower / SellTower (InvokeServer) | SkipVote, DifficultyVote (FireServer)
+                ReplicatedStorage.GameSpeed (FireServer) | เงิน = leaderstats.Cash
+                ยูนิตของเรา = Workspace.Towers.<ชื่อผู้เล่น>_<ชื่อยูนิต>
+      Lobby   : Remotes.Match ("Choose", ด่าน, จำนวนคน, ค่าที่4, "Normal"/"Endless") | ("Leave") | ("Cancel")
+                Remotes.PlaytimeAction ("Claim", 1-8) | Remotes.Trade ("Respond", id, false)
+      Lobby PlaceId = 104878134776671
+    ปุ่มลัด: RightControl ซ่อน/แสดง
 ]]
 
--- ===== ส่งผลเข้า Discord (ไม่บังคับ) =====
--- ใส่ลิงก์ Webhook ของช่อง Discord ของคุณเองตรงนี้ ผลสแกนจะถูกส่งเข้าช่องนั้นอัตโนมัติ
--- ปล่อยว่างไว้ ("") = ไม่ส่ง เก็บเป็นไฟล์อย่างเดียว
-local WEBHOOK_URL = "https://discord.com/api/webhooks/1580863138260328499/XNZ-UMRR1gB3eaiR5R-H1LnvOlg94pG3xumdgOZ_QKwGSZbexRkmOTY0vd2hWvSgClfk"
-
+----------------------------------------------------------------------
+-- บริการ
+----------------------------------------------------------------------
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService       = game:GetService("HttpService")
-local player            = Players.LocalPlayer
+local UserInputService  = game:GetService("UserInputService")
+local TweenService      = game:GetService("TweenService")
+local TeleportService   = game:GetService("TeleportService")
+local VirtualUser       = game:GetService("VirtualUser")
 
-local LOG_FILE  = "PortalTD_Scan.txt"
-local logLines  = {}
-local canWrite  = typeof(writefile) == "function"
-
-local sentUpTo = 0 -- ส่งเข้า Discord ไปถึงบรรทัดไหนแล้ว
-
-local function log(line)
-    line = os.date("[%H:%M:%S] ") .. line
-    print("[Scan] " .. line)
-    table.insert(logLines, line)
-    if canWrite then
-        pcall(writefile, LOG_FILE, table.concat(logLines, "\n"))
-    end
+local player  = Players.LocalPlayer
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+if not Remotes then
+    warn("[Macro] ไม่พบ ReplicatedStorage.Remotes - รันในเกม Portal TD หรือยัง?")
+    return
 end
 
--- ส่งบรรทัดใหม่เข้า Discord ทุก 30 วินาที (แบ่งข้อความละไม่เกิน 1900 ตัวอักษร)
+local LOBBY_PLACE = 104878134776671
+
+local R = {
+    Place      = Remotes:FindFirstChild("PlaceTower"),
+    Upgrade    = Remotes:FindFirstChild("UpgradeTower"),
+    Sell       = Remotes:FindFirstChild("SellTower"),
+    Skip       = Remotes:FindFirstChild("SkipVote"),
+    Difficulty = Remotes:FindFirstChild("DifficultyVote"),
+    Speed      = ReplicatedStorage:FindFirstChild("GameSpeed"),
+}
+local MatchRemote    = Remotes:FindFirstChild("Match")
+local PlaytimeRemote = Remotes:FindFirstChild("PlaytimeAction")
+local TradeRemote    = Remotes:FindFirstChild("Trade")
+
+local FOLDER        = "PortalTD_Macros"
+local SETTINGS_FILE = FOLDER .. "/_settings.json"
+local canFile = typeof(writefile) == "function" and typeof(readfile) == "function"
+if canFile and typeof(isfolder) == "function" and not isfolder(FOLDER) then pcall(makefolder, FOLDER) end
+
 local httpRequest = (typeof(request) == "function" and request)
     or (typeof(http_request) == "function" and http_request)
     or (syn and syn.request)
 
-local function postToDiscord(text)
-    if WEBHOOK_URL == "" or not httpRequest then return false end
-    local ok = pcall(httpRequest, {
-        Url = WEBHOOK_URL,
-        Method = "POST",
-        Headers = { ["Content-Type"] = "application/json" },
-        Body = HttpService:JSONEncode({ content = "```\n" .. text .. "\n```" }),
-    })
+----------------------------------------------------------------------
+-- การตั้งค่า (เซฟเป็นไฟล์ จำข้ามเซิร์ฟ)
+----------------------------------------------------------------------
+local Settings = {
+    -- มาโคร
+    Mode = "Hybrid", LastMacro = "", Difficulty = "", AutoPlay = false,
+    NearbyFallback = false, NearbyRadius = 5,
+    AutoUpgrade = false, AutoUpOrder = "Focus", -- อัปทุกตัวเองเมื่อเงินพอ ไม่รอลำดับในมาโคร
+    FastUpgrade = false, EarlySec = 3, UpDelay = 1, -- อัปเร็วขึ้น: ทำขั้นอัปก่อนเวลาที่บันทึก X วิ และอัปทันทีที่เงินพอ (ไม่ใช้ราคาที่บันทึกไว้)
+    -- Lobby
+    LobbyMap = "IsolatedDesert", LobbyMode = "Normal", LobbySize = 1, LobbyFlag = true, AutoJoin = false,
+    MapNames = { IsolatedDesert = "D-716" },
+    -- Config รายด่าน: MapConfig[id] = { Macro = "" } (โหมดใช้ค่าจากหน้า Main)
+    MapConfig = {},
+    -- Play (คิวด่าน)
+    Playlist = {}, PlayIndex = 1, PlayLoop = true, PlayEnabled = false,
+    PendingMap = "", PendingDone = false, ReturnDelay = 5, Rounds = 0,
+    EndAction = "Lobby", ReplayPending = false, ReplayActive = false, -- จบแมตช์: Lobby / Replay / None
+    -- Misc
+    GameSpeed = 0, -- 0 = เลือกเอง / 1 / 1.5 / 2
+    UiScale = 0, -- ขนาดหน้าต่าง (0 = อัตโนมัติ)
+    AntiAfk = true, FpsCap = false, AutoClaimPlaytime = false, AutoClaimPass = false, AutoDeclineTrade = false,
+    -- Webhook
+    Webhook = "", NotifyMatch = true, NotifyQueue = true,
+}
+
+local function saveSettings()
+    if canFile then pcall(writefile, SETTINGS_FILE, HttpService:JSONEncode(Settings)) end
+end
+do
+    if canFile and (typeof(isfile) ~= "function" or isfile(SETTINGS_FILE)) then
+        local ok, data = pcall(function() return HttpService:JSONDecode(readfile(SETTINGS_FILE)) end)
+        if ok and type(data) == "table" then
+            for k, v in pairs(data) do
+                if Settings[k] ~= nil and type(v) == type(Settings[k]) then Settings[k] = v end
+            end
+        end
+    end
+    if not Settings.MapNames.IsolatedDesert then Settings.MapNames.IsolatedDesert = "D-716" end
+end
+
+----------------------------------------------------------------------
+-- สถานะ / ตัวช่วยเกม
+----------------------------------------------------------------------
+local State = { Recording = false, Playing = false, Macro = {}, Name = "", RecordStart = 0, PlayStart = 0, StepIndex = 0 }
+
+local ACTION_TH = { Place = "วาง", Upgrade = "อัป", Sell = "ขาย", Skip = "ข้ามเวฟ", Speed = "ความเร็ว", Difficulty = "โหวตด่าน" }
+local MODE_TH = { Hybrid = "เวลา+เงิน", Time = "ตามเวลา", Money = "ตามเงิน" }
+-- ยืนยันจากผลสแกน: "Easy", "Nightmare" | "Medium", "Hard", "Insane" ยังไม่ยืนยัน
+local DIFFS = { "", "Easy", "Medium", "Hard", "Insane", "Nightmare" }
+local DIFF_TH = { [""] = "เลือกเอง", Easy = "Easy", Medium = "Med", Hard = "Hard", Insane = "Insane", Nightmare = "Night" }
+
+local function leaderstat(name)
+    local ls = player:FindFirstChild("leaderstats")
+    return ls and ls:FindFirstChild(name)
+end
+local function getCash() local c = leaderstat("Cash"); return c and c.Value or 0 end
+local function inMatch() return leaderstat("Cash") ~= nil end
+local function inLobby() return leaderstat("Coins") ~= nil and leaderstat("Cash") == nil end
+
+local function v3ToTable(v) return { v.X, v.Y, v.Z } end
+local function tableToV3(t) return Vector3.new(t[1], t[2], t[3]) end
+local function myPrefix() return player.Name .. "_" end
+local function unitNameOf(m)
+    local p = myPrefix()
+    return m.Name:sub(1, #p) == p and m.Name:sub(#p + 1) or m.Name
+end
+
+local function findTower(unitName, pos, maxDist, exclude)
+    local folder = workspace:FindFirstChild("Towers")
+    if not folder then return nil end
+    local best, bestDist, p = nil, maxDist or 3, myPrefix()
+    for _, m in ipairs(folder:GetChildren()) do
+        if m:IsA("Model") and m.Name:sub(1, #p) == p and (not unitName or unitNameOf(m) == unitName) and not (exclude and exclude[m]) then
+            local ok, piv = pcall(function() return m:GetPivot().Position end)
+            if ok then
+                local d = Vector2.new(piv.X - pos.X, piv.Z - pos.Z).Magnitude
+                if d < bestDist then best, bestDist = m, d end
+            end
+        end
+    end
+    return best
+end
+
+local function fmtTime(sec)
+    sec = math.max(0, math.floor(sec))
+    return string.format("%d:%02d", sec // 60, sec % 60)
+end
+local function fmtMoney(n)
+    local s = tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    return (s:gsub("^,", ""))
+end
+local function stepText(i, s)
+    local t = string.format("%d.  %s  %s", i, fmtTime(s.Time or 0), ACTION_TH[s.Action] or s.Action)
+    if s.Unit then t = t .. " " .. s.Unit end
+    if s.Value ~= nil then t = t .. " " .. tostring(s.Value) end
+    if (s.Cost or 0) > 0 then t = t .. "  ($" .. fmtMoney(s.Cost) .. ")" end
+    return t
+end
+local function mapLabel(id) return Settings.MapNames[id] or id end
+local function mapIds()
+    local ids = {}
+    for id in pairs(Settings.MapNames) do table.insert(ids, id) end
+    table.sort(ids, function(a, b) return mapLabel(a) < mapLabel(b) end)
+    return ids
+end
+local function mapCfg(id)
+    Settings.MapConfig[id] = Settings.MapConfig[id] or { Macro = "", Mode = "Normal" }
+    return Settings.MapConfig[id]
+end
+
+-- กดปุ่ม GUI ของเกมแทนผู้เล่น (ใช้กับปุ่มที่ไม่รู้ชื่อคำขอ)
+local function clickButton(b)
+    if not b then return false end
+    local done = false
+    if typeof(firesignal) == "function" then
+        pcall(firesignal, b.Activated); pcall(firesignal, b.MouseButton1Click); done = true
+    elseif typeof(getconnections) == "function" then
+        for _, sig in ipairs({ b.Activated, b.MouseButton1Click }) do
+            for _, c in ipairs(getconnections(sig)) do pcall(function() c:Fire() end) end
+        end
+        done = true
+    end
+    return done
+end
+local function guiPath(...)
+    local cur = player:FindFirstChild("PlayerGui")
+    for _, n in ipairs({ ... }) do
+        if not cur then return nil end
+        cur = cur:FindFirstChild(n)
+    end
+    return cur
+end
+
+----------------------------------------------------------------------
+-- ไฟล์มาโคร
+----------------------------------------------------------------------
+local function listMacros()
+    local names = {}
+    if not (canFile and typeof(listfiles) == "function") then return names end
+    local ok, files = pcall(listfiles, FOLDER)
+    if not ok then return names end
+    for _, path in ipairs(files) do
+        local n = path:match("([^/\\]+)%.json$")
+        if n and n:sub(1, 1) ~= "_" then table.insert(names, n) end
+    end
+    table.sort(names)
+    return names
+end
+local function saveMacro()
+    if not canFile or State.Name == "" then return false end
+    return pcall(writefile, FOLDER .. "/" .. State.Name .. ".json", HttpService:JSONEncode(State.Macro))
+end
+local function loadMacro(name)
+    if not canFile or name == "" then return false end
+    local path = FOLDER .. "/" .. name .. ".json"
+    if typeof(isfile) == "function" and not isfile(path) then return false end
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
+    if not ok or type(data) ~= "table" then return false end
+    State.Macro, State.Name = data, name
+    Settings.LastMacro = name; saveSettings()
+    return true
+end
+local function deleteMacro(name)
+    if not canFile or typeof(delfile) ~= "function" then return false end
+    return pcall(delfile, FOLDER .. "/" .. name .. ".json")
+end
+
+----------------------------------------------------------------------
+-- Webhook
+----------------------------------------------------------------------
+local function sendWebhook(title, desc, color)
+    if Settings.Webhook == "" or not httpRequest then return end
+    task.spawn(function()
+        pcall(httpRequest, {
+            Url = Settings.Webhook, Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = HttpService:JSONEncode({ embeds = { {
+                title = title, description = desc, color = color or 7239935,
+                footer = { text = "Macro Studio • " .. player.Name .. " • " .. os.date("%H:%M:%S") },
+            } } }),
+        })
+    end)
+end
+
+----------------------------------------------------------------------
+-- ธีม + ชิ้นส่วน UI
+----------------------------------------------------------------------
+local Theme = {
+    Bg = Color3.fromRGB(16, 16, 22), Side = Color3.fromRGB(22, 22, 30), Card = Color3.fromRGB(28, 28, 38),
+    CardHi = Color3.fromRGB(38, 38, 52), Field = Color3.fromRGB(20, 20, 28), Stroke = Color3.fromRGB(52, 52, 70),
+    Text = Color3.fromRGB(236, 236, 246), Sub = Color3.fromRGB(148, 148, 170),
+    Accent = Color3.fromRGB(112, 122, 255), Accent2 = Color3.fromRGB(176, 104, 255),
+    Green = Color3.fromRGB(64, 196, 128), Red = Color3.fromRGB(234, 82, 94), Yellow = Color3.fromRGB(244, 188, 72),
+}
+
+local function new(class, props, children)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    for _, c in ipairs(children or {}) do c.Parent = o end
+    return o
+end
+local function corner(r) return new("UICorner", { CornerRadius = UDim.new(0, r or 8) }) end
+local function stroke(c) return new("UIStroke", { Color = c or Theme.Stroke, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }) end
+local function pad(p) return new("UIPadding", { PaddingTop = UDim.new(0, p), PaddingBottom = UDim.new(0, p), PaddingLeft = UDim.new(0, p), PaddingRight = UDim.new(0, p) }) end
+local function vlist(g) return new("UIListLayout", { Padding = UDim.new(0, g or 8), SortOrder = Enum.SortOrder.LayoutOrder }) end
+local function tween(o, t, props) TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quint), props):Play() end
+local function grad(o, rot) new("UIGradient", { Color = ColorSequence.new(Theme.Accent, Theme.Accent2), Rotation = rot or 0, Parent = o }) end
+
+local parentGui = (typeof(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+local oldGui = parentGui:FindFirstChild("PortalTD_MacroStudio")
+if oldGui then oldGui:Destroy() end
+local gui = new("ScreenGui", { Name = "PortalTD_MacroStudio", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Parent = parentGui })
+
+local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local WIN_W, WIN_H = (isMobile and 470 or 540), (isMobile and 310 or 370)
+
+local main = new("Frame", { Size = UDim2.new(0, WIN_W, 0, WIN_H), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.5, -WIN_H / 2),
+    BackgroundColor3 = Theme.Bg, ClipsDescendants = true, Parent = gui }, { corner(12), stroke() })
+
+-- หัวหน้าต่าง
+local header = new("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = Theme.Side, BorderSizePixel = 0, Parent = main })
+local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 2), Position = UDim2.new(0, 0, 1, -2), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), Parent = header })
+grad(bar)
+local logo = new("Frame", { Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(0, 10, 0.5, -16), BackgroundColor3 = Color3.new(1, 1, 1), Parent = header }, { corner(9) })
+grad(logo, 45)
+new("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "P", Font = Enum.Font.GothamBlack, TextSize = 17, TextColor3 = Color3.new(1, 1, 1), Parent = logo })
+new("TextLabel", { Size = UDim2.new(0, 200, 0, 18), Position = UDim2.new(0, 48, 0, 6), BackgroundTransparency = 1, Text = "Macro Studio",
+    Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, Parent = header })
+local subTitle = new("TextLabel", { Size = UDim2.new(0, 220, 0, 14), Position = UDim2.new(0, 48, 0, 24), BackgroundTransparency = 1, Text = "Portal Tower Defense • v3",
+    Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, Parent = header })
+local pill = new("TextLabel", { Size = UDim2.new(0, 96, 0, 22), Position = UDim2.new(1, -172, 0.5, -12), BackgroundColor3 = Theme.CardHi,
+    Text = "● ว่าง", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Sub, Parent = header }, { corner(11) })
+local function headerBtn(t, x, c)
+    return new("TextButton", { Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, x, 0.5, -15), BackgroundColor3 = Theme.CardHi, Text = t,
+        Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = c or Theme.Text, Parent = header }, { corner(8) })
+end
+local minBtn, closeBtn = headerBtn("–", -70), headerBtn("×", -38, Theme.Red)
+
+local sidebar = new("Frame", { Size = UDim2.new(0, 112, 1, -46), Position = UDim2.new(0, 0, 0, 46), BackgroundColor3 = Theme.Side, BorderSizePixel = 0, Parent = main },
+    { pad(8), vlist(5) })
+local content = new("Frame", { Size = UDim2.new(1, -124, 1, -56), Position = UDim2.new(0, 118, 0, 52), BackgroundTransparency = 1, Parent = main })
+
+local pages, tabs = {}, {}
+local function selectTab(name)
+    for n, p in pairs(pages) do p.Visible = (n == name) end
+    for n, b in pairs(tabs) do
+        local on = n == name
+        tween(b, 0.2, { BackgroundColor3 = on and Theme.CardHi or Theme.Side })
+        b.TextColor3 = on and Theme.Text or Theme.Sub
+        b.Ind.Visible = on
+    end
+end
+local function makeTab(name, icon, order)
+    local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.Side, AutoButtonColor = false, Text = "   " .. icon .. "   " .. name,
+        Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = order, Parent = sidebar }, { corner(8) })
+    new("Frame", { Name = "Ind", Size = UDim2.new(0, 3, 0, 18), Position = UDim2.new(0, 2, 0.5, -9), BackgroundColor3 = Theme.Accent, Visible = false, Parent = b }, { corner(2) })
+    local page = new("ScrollingFrame", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+        ScrollBarImageColor3 = Theme.Stroke, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = false, Parent = content },
+        { vlist(8), new("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6) }) })
+    pages[name], tabs[name] = page, b
+    b.MouseButton1Click:Connect(function() selectTab(name) end)
+    return page
+end
+
+local function card(parent, order, title, desc)
+    local c = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Card, LayoutOrder = order, Parent = parent },
+        { corner(10), stroke(), pad(10), vlist(7) })
+    if title then
+        new("TextLabel", { Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Text = title, Font = Enum.Font.GothamBold, TextSize = 13,
+            TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = -2, Parent = c })
+    end
+    if desc then
+        new("TextLabel", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Text = desc, TextWrapped = true,
+            Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = -1, Parent = c })
+    end
+    return c
+end
+local function label(parent, txt, size, color, bold, order)
+    return new("TextLabel", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Text = txt, TextWrapped = true,
+        Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham, TextSize = size or 12, TextColor3 = color or Theme.Text,
+        TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = order or 0, Parent = parent })
+end
+local function button(parent, txt, color, order, cb)
+    local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = color or Theme.CardHi, AutoButtonColor = false, Text = txt,
+        Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), LayoutOrder = order or 0, Parent = parent }, { corner(8) })
+    b.MouseEnter:Connect(function() tween(b, 0.12, { BackgroundTransparency = 0.15 }) end)
+    b.MouseLeave:Connect(function() tween(b, 0.12, { BackgroundTransparency = 0 }) end)
+    b.MouseButton1Click:Connect(function() if cb then cb(b) end end)
+    return b
+end
+local function hrow(parent, order, h)
+    local f = new("Frame", { Size = UDim2.new(1, 0, 0, h or 32), BackgroundTransparency = 1, LayoutOrder = order or 0, Parent = parent })
+    new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center, Parent = f })
+    return f
+end
+local function textbox(parent, ph, order, default)
+    return new("TextBox", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = Theme.Field, Text = default or "", PlaceholderText = ph, PlaceholderColor3 = Theme.Sub,
+        TextColor3 = Theme.Text, Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = order or 0, Parent = parent },
+        { corner(8), stroke(), new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }) })
+end
+local function toggle(parent, txt, desc, value, order, cb)
+    local f = new("Frame", { Size = UDim2.new(1, 0, 0, desc and 36 or 24), BackgroundTransparency = 1, LayoutOrder = order or 0, Parent = parent })
+    new("TextLabel", { Size = UDim2.new(1, -54, 0, 16), BackgroundTransparency = 1, Text = txt, Font = Enum.Font.GothamMedium, TextSize = 12,
+        TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, Parent = f })
+    if desc then
+        new("TextLabel", { Size = UDim2.new(1, -54, 0, 14), Position = UDim2.new(0, 0, 0, 18), BackgroundTransparency = 1, Text = desc, Font = Enum.Font.Gotham,
+            TextSize = 10, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
+    end
+    local track = new("TextButton", { Size = UDim2.new(0, 42, 0, 22), Position = UDim2.new(1, -42, 0, 0), BackgroundColor3 = Theme.Field, Text = "", AutoButtonColor = false, Parent = f }, { corner(11), stroke() })
+    local knob = new("Frame", { Size = UDim2.new(0, 16, 0, 16), Position = UDim2.new(0, 3, 0.5, -8), BackgroundColor3 = Theme.Sub, Parent = track }, { corner(8) })
+    local state = value
+    local function render()
+        tween(knob, 0.18, { Position = state and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8), BackgroundColor3 = state and Color3.new(1, 1, 1) or Theme.Sub })
+        tween(track, 0.18, { BackgroundColor3 = state and Theme.Accent or Theme.Field })
+    end
+    track.MouseButton1Click:Connect(function() state = not state; render(); cb(state) end)
+    render()
+    return { Set = function(v) state = v; render() end }
+end
+-- ปุ่มเลือกแบบเรียงกัน
+local function segmented(parent, order, options, labels, getValue, setValue, color)
+    local r = hrow(parent, order, 28)
+    local btns = {}
+    local function render()
+        for v, b in pairs(btns) do
+            local on = getValue() == v
+            tween(b, 0.15, { BackgroundColor3 = on and (color or Theme.Accent) or Theme.Field })
+            b.TextColor3 = on and Color3.new(1, 1, 1) or Theme.Sub
+        end
+    end
+    for i, v in ipairs(options) do
+        local b = new("TextButton", { Size = UDim2.new(1 / #options, -6, 1, 0), BackgroundColor3 = Theme.Field, AutoButtonColor = false,
+            Text = labels and labels[v] or tostring(v), Font = Enum.Font.GothamMedium, TextSize = 11, LayoutOrder = i, Parent = r }, { corner(7) })
+        btns[v] = b
+        b.MouseButton1Click:Connect(function() setValue(v); render() end)
+    end
+    render()
+    return { Render = render }
+end
+-- ปุ่มกดวนตัวเลือก
+local function cycler(parent, order, prefix, getOptions, getValue, setValue, fmt)
+    local b
+    local function render() b.Text = "  " .. prefix .. "  " .. (fmt and fmt(getValue()) or tostring(getValue())) .. "   ▸" end
+    b = new("TextButton", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = Theme.Field, AutoButtonColor = false, Font = Enum.Font.GothamMedium, TextSize = 12,
+        TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = order, Parent = parent }, { corner(8), stroke() })
+    b.MouseButton1Click:Connect(function()
+        local opts = getOptions()
+        if #opts == 0 then return end
+        local idx = table.find(opts, getValue()) or 0
+        setValue(opts[(idx % #opts) + 1]); render()
+    end)
+    render()
+    return { Button = b, Render = render }
+end
+local function stepper(parent, order, txt, getValue, setValue, minV, maxV, step)
+    local r = hrow(parent, order, 30)
+    new("TextLabel", { Size = UDim2.new(1, -116, 1, 0), BackgroundTransparency = 1, Text = txt, Font = Enum.Font.Gotham, TextSize = 11,
+        TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1, Parent = r })
+    local minus = new("TextButton", { Size = UDim2.new(0, 30, 1, 0), BackgroundColor3 = Theme.Field, Text = "−", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = Theme.Text, LayoutOrder = 2, Parent = r }, { corner(7) })
+    local val = new("TextLabel", { Size = UDim2.new(0, 40, 1, 0), BackgroundColor3 = Theme.Field, Text = tostring(getValue()), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Text, LayoutOrder = 3, Parent = r }, { corner(7) })
+    local plus = new("TextButton", { Size = UDim2.new(0, 30, 1, 0), BackgroundColor3 = Theme.Field, Text = "+", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = Theme.Text, LayoutOrder = 4, Parent = r }, { corner(7) })
+    local function set(v) v = math.clamp(v, minV, maxV); setValue(v); val.Text = tostring(getValue()) end
+    minus.MouseButton1Click:Connect(function() set(getValue() - (step or 1)) end)
+    plus.MouseButton1Click:Connect(function() set(getValue() + (step or 1)) end)
+end
+
+-- แจ้งเตือนมุมขวาล่าง
+-- ขยายหน้าต่าง: อัตโนมัติ = ใหญ่ที่สุดที่ยังพอดีจอ (มือถือ) / 1.0 (คอม)
+local uiScale = new("UIScale", { Parent = main })
+local function autoScale()
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local fit = math.min((vp.X - 20) / WIN_W, (vp.Y - 20) / WIN_H)
+    return math.clamp(isMobile and math.min(fit, 1.6) or 1, 0.6, 2)
+end
+local function applyScale()
+    uiScale.Scale = (Settings.UiScale and Settings.UiScale > 0) and Settings.UiScale or autoScale()
+end
+applyScale()
+main.Position = UDim2.new(0.5, 0, 0.5, -WIN_H * uiScale.Scale / 2) -- จัดกลางจอตามขนาดที่ขยายแล้ว
+
+local toastHolder = new("Frame", { Size = UDim2.new(0, 250, 1, -20), Position = UDim2.new(1, -260, 0, 10), BackgroundTransparency = 1, Parent = gui },
+    { new("UIListLayout", { Padding = UDim.new(0, 6), VerticalAlignment = Enum.VerticalAlignment.Bottom, SortOrder = Enum.SortOrder.LayoutOrder }) })
+local function toast(msg, color)
+    local t = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = Theme.Card, BackgroundTransparency = 1, Parent = toastHolder }, { corner(8), stroke() })
+    new("Frame", { Size = UDim2.new(0, 4, 1, -12), Position = UDim2.new(0, 6, 0, 6), BackgroundColor3 = color or Theme.Accent, Parent = t }, { corner(2) })
+    local l = new("TextLabel", { Size = UDim2.new(1, -24, 1, 0), Position = UDim2.new(0, 18, 0, 0), BackgroundTransparency = 1, Text = msg, TextWrapped = true,
+        Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Theme.Text, TextTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, Parent = t })
+    tween(t, 0.25, { BackgroundTransparency = 0 }); tween(l, 0.25, { TextTransparency = 0 })
+    task.delay(3, function()
+        tween(t, 0.3, { BackgroundTransparency = 1 }); tween(l, 0.3, { TextTransparency = 1 })
+        task.wait(0.35); t:Destroy()
+    end)
+end
+
+----------------------------------------------------------------------
+-- สร้างแท็บ
+----------------------------------------------------------------------
+local pMain    = makeTab("Main", "⌂", 1)
+local pMacro   = makeTab("Macro", "●", 2)
+local pConfig  = makeTab("Config", "☰", 3)
+local pPlay    = makeTab("Play", "↻", 4)
+local pMisc    = makeTab("Misc", "✦", 5)
+local pWebhook = makeTab("Webhook", "✉", 6)
+
+-- ฟังก์ชันที่ใช้ข้ามแท็บ (กำหนดจริงทีหลัง)
+local refreshSteps, refreshConfig, refreshPlaylist, refreshMacroSelect = function() end, function() end, function() end, function() end
+
+local function setPill()
+    if State.Recording then pill.Text = "● บันทึก"; pill.TextColor3 = Theme.Red
+    elseif State.Playing then pill.Text = "● กำลังเล่น"; pill.TextColor3 = Theme.Green
+    elseif Settings.PlayEnabled then pill.Text = "● คิวทำงาน"; pill.TextColor3 = Theme.Accent2
+    else pill.Text = "● ว่าง"; pill.TextColor3 = Theme.Sub end
+end
+
+----------------------------------------------------------------------
+-- MAIN: สถานะ + Lobby
+----------------------------------------------------------------------
+local statusCard = card(pMain, 1)
+local whereText = label(statusCard, "", 13, Theme.Text, true, 1)
+local statusText = label(statusCard, "พร้อมใช้งาน", 11, Theme.Sub, false, 2)
+local statRow = hrow(statusCard, 3, 42)
+local function statBox(name, order)
+    local f = new("Frame", { Size = UDim2.new(1 / 3, -4, 1, 0), BackgroundColor3 = Theme.Field, LayoutOrder = order, Parent = statRow }, { corner(8) })
+    new("TextLabel", { Size = UDim2.new(1, 0, 0, 14), Position = UDim2.new(0, 0, 0, 4), BackgroundTransparency = 1, Text = name, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = Theme.Sub, Parent = f })
+    return new("TextLabel", { Size = UDim2.new(1, 0, 0, 18), Position = UDim2.new(0, 0, 0, 19), BackgroundTransparency = 1, Text = "-", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Text, Parent = f })
+end
+local moneyVal, timeVal, stepVal = statBox("เงิน", 1), statBox("เวลา", 2), statBox("ขั้น", 3)
+local progBg = new("Frame", { Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = Theme.Field, LayoutOrder = 4, Parent = statusCard }, { corner(3) })
+local progFill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = Color3.new(1, 1, 1), Parent = progBg }, { corner(3) })
+grad(progFill)
+
+local function setStatus(t) statusText.Text = t end
+
+local lobbyCard = card(pMain, 2, "เปิดห้อง (Lobby)", "เลือกด่าน โหมด จำนวนคน แล้วกดเปิดห้อง • ด่านใหม่: กด OPEN PORTAL ด้วยมือ 1 ครั้ง สคริปต์จะจำให้เอง")
+local mapCycler = cycler(lobbyCard, 1, "📍 ด่าน:", mapIds, function() return Settings.LobbyMap end,
+    function(v) Settings.LobbyMap = v; saveSettings() end, function(id) return mapLabel(id) .. "  (" .. id .. ")" end)
+label(lobbyCard, "โหมด", 11, Theme.Sub, false, 2)
+segmented(lobbyCard, 3, { "Normal", "Endless" }, nil, function() return Settings.LobbyMode end, function(v) Settings.LobbyMode = v; saveSettings() end)
+label(lobbyCard, "จำนวนผู้เล่น", 11, Theme.Sub, false, 4)
+segmented(lobbyCard, 5, { 1, 2, 3, 4 }, nil, function() return Settings.LobbySize end, function(v) Settings.LobbySize = v; saveSettings() end, Theme.Accent2)
+toggle(lobbyCard, "ค่าที่ 4 ของคำขอเปิดห้อง", "ผลสแกนเป็นเปิด • ยังไม่ยืนยันว่าคืออะไร", Settings.LobbyFlag, 6, function(v) Settings.LobbyFlag = v; saveSettings() end)
+
+local function openRoom(mapId, mode)
+    if not MatchRemote then toast("ไม่พบ Remotes.Match", Theme.Red); return false end
+    if not inLobby() then toast("ต้องอยู่ใน Lobby ก่อน", Theme.Yellow); return false end
+    mapId, mode = mapId or Settings.LobbyMap, mode or Settings.LobbyMode
+    local ok = pcall(function() MatchRemote:FireServer("Choose", mapId, Settings.LobbySize, Settings.LobbyFlag, mode) end)
+    if ok then
+        Settings.PendingMap, Settings.PendingDone = mapId, false
+        saveSettings()
+        setStatus("เปิดห้อง " .. mapLabel(mapId) .. " (" .. mode .. ") แล้ว รอเข้าด่าน...")
+        toast("เปิดห้อง " .. mapLabel(mapId) .. " • " .. Settings.LobbySize .. " คน", Theme.Green)
+    end
     return ok
 end
-
-local function flushToDiscord()
-    if WEBHOOK_URL == "" or not httpRequest then return end
-    local chunk = ""
-    local i = sentUpTo + 1
-    while i <= #logLines do
-        local line = logLines[i]
-        if #line > 1800 then line = line:sub(1, 1800) .. " ...(ตัด)" end
-        if #chunk + #line + 1 > 1900 then
-            postToDiscord(chunk)
-            task.wait(1.5) -- กัน Discord จำกัดความถี่
-            chunk = ""
-        end
-        chunk = (chunk == "" and line) or (chunk .. "\n" .. line)
-        sentUpTo = i
-        i += 1
-    end
-    if chunk ~= "" then postToDiscord(chunk) end
+local function teleportLobby()
+    toast("กำลังกลับ Lobby...", Theme.Accent)
+    pcall(function() TeleportService:Teleport(LOBBY_PLACE, player) end)
 end
 
-task.spawn(function()
-    if WEBHOOK_URL == "" then return end
-    if not httpRequest then
-        warn("[Scan] executor นี้ส่งเข้า Discord ไม่ได้ (ไม่มีคำสั่ง request)")
+local lbBtns = hrow(lobbyCard, 7, 32)
+local function halfBtn(parent, txt, color, order, cb)
+    local b = button(parent, txt, color, order, cb)
+    b.Size = UDim2.new(0.5, -3, 1, 0)
+    return b
+end
+halfBtn(lbBtns, "🚪 เปิดห้อง", Theme.Green, 1, function() openRoom() end)
+halfBtn(lbBtns, "↩ ออกจากห้อง", Theme.CardHi, 2, function()
+    if MatchRemote then pcall(function() MatchRemote:FireServer("Leave") end); toast("ออกจากห้องแล้ว", Theme.Yellow) end
+end)
+toggle(lobbyCard, "เปิดห้องเองเมื่ออยู่ใน Lobby", "ใช้ด่านที่เลือกด้านบน (ถ้าคิว Play ทำงานอยู่ จะใช้ด่านตามคิวแทน)", Settings.AutoJoin, 8, function(v) Settings.AutoJoin = v; saveSettings() end)
+label(lobbyCard, "เปิดห้องแล้วไม่มีอะไรเกิดขึ้น? ลองเดินไปยืนใกล้เครื่องเลือกด่านก่อน", 10, Theme.Sub, false, 9)
+
+local diffCard = card(pMain, 3, "ระดับความยาก", "โหวตให้เองเมื่อเข้าแมตช์ ใช้กับทุกด่าน • \"เลือกเอง\" = สคริปต์ไม่โหวต ให้ผู้เล่นกดเลือกในเกมเอง")
+segmented(diffCard, 1, DIFFS, DIFF_TH, function() return Settings.Difficulty end, function(v)
+    Settings.Difficulty = v; saveSettings()
+    if v ~= "" and inMatch() and R.Difficulty then pcall(function() R.Difficulty:FireServer(v) end); toast("โหวต " .. v .. " แล้ว", Theme.Accent2) end
+end, Theme.Accent2)
+
+local endCard = card(pMain, 4, "เมื่อเล่นจบ", "หลังมาโครเล่นครบทุกขั้น • ถ้าคิว Play ทำงานอยู่ คิวจะเป็นคนเลือกด่านต่อไปแทน")
+segmented(endCard, 1, { "Lobby", "Replay", "None" }, { Lobby = "⌂ กลับ Lobby", Replay = "↻ เล่นอีกครั้ง", None = "ไม่ทำอะไร" },
+    function() return Settings.EndAction end, function(v)
+        Settings.EndAction = v
+        if v ~= "Replay" then Settings.ReplayActive, Settings.ReplayPending = false, false end
+        saveSettings()
+    end)
+stepper(endCard, 2, "รอก่อนทำต่อ (วินาที)", function() return Settings.ReturnDelay end, function(v) Settings.ReturnDelay = v; saveSettings() end, 1, 15)
+label(endCard, "เล่นอีกครั้ง = หาปุ่ม Replay / Play Again บนจอแล้วกดให้ ถ้าไม่เจอปุ่ม จะกลับ Lobby แล้วเปิดด่านเดิมแทน", 10, Theme.Sub, false, 3)
+
+local speedCard = card(pMain, 5, "ความเร็วเกม", "ตั้งให้เองเมื่อเข้าแมตช์ และใช้แทนความเร็วที่บันทึกในมาโคร • \"เลือกเอง\" = สคริปต์ไม่ปรับ")
+segmented(speedCard, 1, { 0, 1, 1.5, 2 }, { [0] = "เลือกเอง", [1] = "1x", [1.5] = "1.5x", [2] = "2x" }, function() return Settings.GameSpeed end, function(v)
+    Settings.GameSpeed = v; saveSettings()
+    if v > 0 and inMatch() and R.Speed then pcall(function() R.Speed:FireServer(v) end); toast("ความเร็ว " .. v .. "x", Theme.Accent) end
+end)
+
+----------------------------------------------------------------------
+-- MACRO: บันทึก / เลือก / ลบ / ทดสอบ / แก้ขั้นตอน
+----------------------------------------------------------------------
+local recCard = card(pMacro, 1, "บันทึกมาโครใหม่", "เข้าแมตช์ → ตั้งชื่อ → กดบันทึกตอนเริ่มเล่น → เล่นตามปกติ → กดหยุด")
+local nameBox = textbox(recCard, "ตั้งชื่อ เช่น D716-easy", 1)
+local recordBtn
+
+local selCard = card(pMacro, 2, "มาโครของฉัน")
+local selRow = hrow(selCard, 1, 32)
+local selectBtn = new("TextButton", { Size = UDim2.new(1, -76, 1, 0), BackgroundColor3 = Theme.Field, AutoButtonColor = false, Text = "", Font = Enum.Font.GothamMedium,
+    TextSize = 12, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = 1, Parent = selRow }, { corner(8), stroke() })
+local refreshBtn = new("TextButton", { Size = UDim2.new(0, 32, 1, 0), BackgroundColor3 = Theme.CardHi, Text = "⟳", Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = Theme.Text, LayoutOrder = 2, Parent = selRow }, { corner(8) })
+local delBtn = new("TextButton", { Size = UDim2.new(0, 32, 1, 0), BackgroundColor3 = Theme.CardHi, Text = "🗑", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Red, LayoutOrder = 3, Parent = selRow }, { corner(8) })
+local dropdown = new("ScrollingFrame", { Size = UDim2.new(1, 0, 0, 0), BackgroundColor3 = Theme.Field, BorderSizePixel = 0, ScrollBarThickness = 3,
+    AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = false, LayoutOrder = 2, Parent = selCard }, { corner(8), stroke(), pad(4), vlist(3) })
+
+refreshMacroSelect = function()
+    selectBtn.Text = "  " .. (State.Name ~= "" and ("📁 " .. State.Name .. "  (" .. #State.Macro .. " ขั้น)") or "เลือกมาโคร") .. "  ▾"
+end
+local function closeDropdown() dropdown.Visible = false; dropdown.Size = UDim2.new(1, 0, 0, 0) end
+local function openDropdown()
+    for _, c in ipairs(dropdown:GetChildren()) do if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end end
+    local names = listMacros()
+    if #names == 0 then
+        new("TextLabel", { Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Text = "ยังไม่มีมาโครที่เซฟไว้", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Theme.Sub, Parent = dropdown })
+    end
+    for i, n in ipairs(names) do
+        local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = n == State.Name and Theme.CardHi or Theme.Field, Text = "  " .. n,
+            Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = i, Parent = dropdown }, { corner(6) })
+        b.MouseButton1Click:Connect(function()
+            if loadMacro(n) then toast("โหลด " .. n .. " แล้ว", Theme.Green) else toast("เปิดไฟล์ไม่ได้", Theme.Red) end
+            closeDropdown(); refreshMacroSelect(); refreshSteps()
+        end)
+    end
+    dropdown.Visible = true
+    dropdown.Size = UDim2.new(1, 0, 0, math.min(130, math.max(1, #names) * 29 + 8))
+end
+selectBtn.MouseButton1Click:Connect(function()
+    if State.Recording or State.Playing then return end
+    if dropdown.Visible then closeDropdown() else openDropdown() end
+end)
+refreshBtn.MouseButton1Click:Connect(function() if dropdown.Visible then openDropdown() end; refreshConfig(); toast("รีเฟรชแล้ว", Theme.Accent) end)
+local confirmDel = false
+delBtn.MouseButton1Click:Connect(function()
+    if State.Name == "" or State.Playing or State.Recording then return end
+    if typeof(delfile) ~= "function" then toast("executor นี้ลบไฟล์ไม่ได้", Theme.Red); return end
+    if not confirmDel then
+        confirmDel = true; toast("กด 🗑 อีกครั้งเพื่อยืนยันลบ " .. State.Name, Theme.Yellow)
+        task.delay(3, function() confirmDel = false end); return
+    end
+    confirmDel = false
+    local n = State.Name
+    if deleteMacro(n) then
+        State.Macro, State.Name = {}, ""
+        toast("ลบ " .. n .. " แล้ว", Theme.Red)
+        refreshMacroSelect(); refreshSteps(); closeDropdown(); refreshConfig()
+    end
+end)
+
+local testCard = card(pMacro, 3, "เล่นทดสอบ", "เล่นมาโครที่เลือกในแมตช์นี้ทันที (ไม่เกี่ยวกับคิว Play)")
+label(testCard, "วิธีเล่น", 11, Theme.Sub, false, 1)
+segmented(testCard, 2, { "Hybrid", "Time", "Money" }, MODE_TH, function() return Settings.Mode end, function(v) Settings.Mode = v; saveSettings() end)
+local playBtn
+toggle(testCard, "เล่นมาโครล่าสุดเองเมื่อเข้าแมตช์", "ใช้เมื่อไม่ได้เปิดคิว Play", Settings.AutoPlay, 6, function(v) Settings.AutoPlay = v; saveSettings() end)
+
+local nearCard = card(pMacro, 4, "📍 วางจุดใกล้เคียง", "เปิดแล้วไม่ใช้จุดเดิม: ถึงเวลาวางจุดว่างรอบๆ จุดเดิมทันที ไล่จากใกล้ไปไกล (ใช้ได้ทุกตัวละคร)")
+toggle(nearCard, "เปิดใช้งาน", nil, Settings.NearbyFallback, 1, function(v) Settings.NearbyFallback = v; saveSettings() end)
+stepper(nearCard, 2, "ระยะห่างสูงสุด 3-15 (แนะนำ 5)", function() return Settings.NearbyRadius end, function(v) Settings.NearbyRadius = v; saveSettings() end, 3, 15)
+
+local fastCard = card(pMacro, 5, "⚡ อัปเร็วขึ้น", "ใช้ตอนเปลี่ยนตัวละครแล้วราคาไม่เท่าเดิม: อัปก่อนเวลาที่บันทึกไว้ และอัปทันทีที่เงินพอ ไม่รอราคาเดิม")
+toggle(fastCard, "เปิดใช้งาน", nil, Settings.FastUpgrade, 1, function(v) Settings.FastUpgrade = v; saveSettings() end)
+stepper(fastCard, 2, "อัปก่อนเวลาเดิม (วินาที)", function() return Settings.EarlySec end, function(v) Settings.EarlySec = v; saveSettings() end, 0, 5)
+stepper(fastCard, 3, "หน่วงหลังอัปสำเร็จ (วินาที)", function() return Settings.UpDelay end, function(v) Settings.UpDelay = v; saveSettings() end, 0, 5)
+toggle(fastCard, "🔁 อัปทุกตัวอัตโนมัติ", "ไม่รอลำดับในมาโคร: ตัวไหนเงินพออัปตัวนั้นเลย (หยุดชั่วคราวตอนมาโครรอวาง/อัปตามลำดับ)", Settings.AutoUpgrade, 4, function(v)
+    Settings.AutoUpgrade = v; saveSettings()
+end)
+segmented(fastCard, 5, { "Focus", "Afford", "Cycle" }, { Focus = "สุ่มตัว อัป 1 ครั้ง", Afford = "ตัวไหนเงินพอ", Cycle = "วนทีละตัว" }, function() return Settings.AutoUpOrder end, function(v)
+    Settings.AutoUpOrder = v; saveSettings()
+end, Theme.Accent2)
+
+local swapCard = card(pMacro, 6, "เปลี่ยนตัวละครในมาโคร", "เปลี่ยนชื่อยูนิตทุกขั้น วาง/อัป/ขาย แล้วเซฟ • พิมพ์ชื่อให้ตรงกับในเกม")
+local unitsText = label(swapCard, "ตัวในมาโคร: -", 10, Theme.Sub, false, 1)
+local fromBox = textbox(swapCard, "ชื่อตัวเดิม", 2)
+local toBox = textbox(swapCard, "ชื่อตัวใหม่", 3)
+button(swapCard, "🔁  เปลี่ยนแล้วเซฟ", Theme.Accent2, 4, function()
+    if State.Playing or State.Recording then toast("หยุดก่อนแก้มาโคร", Theme.Yellow); return end
+    local from = (fromBox.Text:gsub("^%s+", ""):gsub("%s+$", ""))
+    local to = (toBox.Text:gsub("^%s+", ""):gsub("%s+$", ""))
+    if from == "" or to == "" then toast("ใส่ชื่อให้ครบ", Theme.Yellow); return end
+    local n = 0
+    for _, s in ipairs(State.Macro) do if s.Unit == from then s.Unit = to; n += 1 end end
+    if n == 0 then toast("ไม่พบ " .. from .. " ในมาโคร", Theme.Red); return end
+    saveMacro(); toast("เปลี่ยน " .. n .. " ขั้น: " .. from .. " → " .. to, Theme.Green); refreshSteps()
+end)
+
+local stepsCard = card(pMacro, 7, "ขั้นตอนในมาโคร", "กด × ลบขั้นที่ไม่ต้องการ แล้วกดเซฟ")
+button(stepsCard, "💾  เซฟการแก้ไข", Theme.Accent, 1, function()
+    if State.Name == "" then toast("ยังไม่ได้เลือกมาโคร", Theme.Yellow); return end
+    if saveMacro() then toast("เซฟ " .. State.Name .. " แล้ว", Theme.Green) else toast("เซฟไม่ได้", Theme.Red) end
+end)
+local stepsList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2, Parent = stepsCard }, { vlist(4) })
+
+refreshSteps = function()
+    local seen, names = {}, {}
+    for _, s in ipairs(State.Macro) do if s.Unit and not seen[s.Unit] then seen[s.Unit] = true; table.insert(names, s.Unit) end end
+    unitsText.Text = "ตัวในมาโคร: " .. (#names > 0 and table.concat(names, ", ") or "-")
+    for _, c in ipairs(stepsList:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+    local colors = { Place = Theme.Green, Upgrade = Theme.Accent, Sell = Theme.Red, Skip = Theme.Yellow, Speed = Theme.Accent2, Difficulty = Theme.Sub }
+    for i, s in ipairs(State.Macro) do
+        local active = State.Playing and i == State.StepIndex
+        local f = new("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = active and Theme.CardHi or Theme.Field, LayoutOrder = i, Parent = stepsList }, { corner(6) })
+        new("Frame", { Size = UDim2.new(0, 3, 1, -10), Position = UDim2.new(0, 5, 0, 5), BackgroundColor3 = colors[s.Action] or Theme.Sub, Parent = f }, { corner(2) })
+        new("TextLabel", { Size = UDim2.new(1, -44, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1, Text = stepText(i, s), Font = Enum.Font.Gotham,
+            TextSize = 11, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
+        local x = new("TextButton", { Size = UDim2.new(0, 22, 0, 20), Position = UDim2.new(1, -25, 0.5, -10), BackgroundColor3 = Theme.Card, Text = "×",
+            Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Red, Parent = f }, { corner(5) })
+        x.MouseButton1Click:Connect(function()
+            if State.Playing or State.Recording then toast("หยุดก่อนแก้ขั้นตอน", Theme.Yellow); return end
+            table.remove(State.Macro, i); refreshSteps()
+        end)
+    end
+end
+
+----------------------------------------------------------------------
+-- บันทึก (ดักคำสั่งของเกม)
+----------------------------------------------------------------------
+local function addStep(step)
+    step.Time = os.clock() - State.RecordStart
+    table.insert(State.Macro, step)
+    if State.Name ~= "" then saveMacro() end -- เซฟทุกขั้น กันข้อมูลหายถ้าเกมเด้งออก
+end
+
+local function stopRecording(reason)
+    if not State.Recording then return end
+    State.Recording = false
+    recordBtn.Text = "●  เริ่มบันทึก"
+    if saveMacro() then
+        Settings.LastMacro = State.Name; saveSettings()
+        toast((reason and (reason .. " • ") or "") .. "เซฟ " .. State.Name .. " (" .. #State.Macro .. " ขั้น)", Theme.Green)
+        setStatus("บันทึกเสร็จ: " .. State.Name .. (reason and (" (" .. reason .. ")") or ""))
+        if reason and Settings.NotifyMatch then sendWebhook("บันทึกมาโครเสร็จ 💾", "**" .. State.Name .. "** • " .. #State.Macro .. " ขั้น • " .. reason, 4646020) end
+    else
+        toast("บันทึกแล้วแต่เซฟไฟล์ไม่ได้", Theme.Yellow)
+    end
+    refreshMacroSelect(); refreshSteps(); refreshConfig(); setPill()
+end
+
+recordBtn = button(recCard, "●  เริ่มบันทึก", Theme.Red, 2, function()
+    if State.Playing then toast("หยุดเล่นก่อน", Theme.Yellow); return end
+    if not State.Recording then
+        if typeof(hookmetamethod) ~= "function" then toast("executor นี้บันทึกไม่ได้", Theme.Red); return end
+        if not inMatch() then toast("บันทึกได้เฉพาะในแมตช์", Theme.Yellow); return end
+        local n = (nameBox.Text:gsub('[\\/:%*%?"<>|]', ""):gsub("^%s+", ""):gsub("%s+$", ""))
+        if n == "" then toast("ตั้งชื่อมาโครก่อน", Theme.Yellow); return end
+        State.Macro, State.Name, State.RecordStart, State.Recording = {}, n, os.clock(), true
+        recordBtn.Text = "■  หยุดบันทึกและเซฟ"
+        setStatus("กำลังบันทึก " .. n .. " • เล่นตามปกติได้เลย")
+        toast("เริ่มบันทึก " .. n, Theme.Red)
+    else
+        stopRecording(nil)
         return
     end
-    while task.wait(30) do
-        pcall(flushToDiscord)
-    end
+    setPill()
 end)
 
--- ===== แปลงข้อมูลให้อ่านง่าย =====
-local function fmtNum(n) return string.format("%.2f", n) end
-
-local function describe(v, depth)
-    depth = depth or 0
-    local t = typeof(v)
-    if t == "Instance" then
-        return "Instance<" .. v.ClassName .. ">(" .. v:GetFullName() .. ")"
-    elseif t == "CFrame" then
-        local p = v.Position
-        return "CFrame(" .. fmtNum(p.X) .. ", " .. fmtNum(p.Y) .. ", " .. fmtNum(p.Z) .. ")"
-    elseif t == "Vector3" then
-        return "Vector3(" .. fmtNum(v.X) .. ", " .. fmtNum(v.Y) .. ", " .. fmtNum(v.Z) .. ")"
-    elseif t == "string" then
-        return string.format("%q", v)
-    elseif t == "table" then
-        if depth >= 3 then return "{...}" end
-        local parts, n = {}, 0
-        for k, val in pairs(v) do
-            n += 1
-            if n > 15 then table.insert(parts, "..."); break end
-            table.insert(parts, "[" .. describe(k, depth + 1) .. "]=" .. describe(val, depth + 1))
-        end
-        return "{" .. table.concat(parts, ", ") .. "}"
-    else
-        return t .. "(" .. tostring(v) .. ")"
-    end
-end
-
--- ===== 1) ข้อมูลเงิน / เวฟ ที่เห็นได้ตอนเริ่ม =====
-log("===== เริ่มสแกน | PlaceId: " .. game.PlaceId .. " | GameId: " .. game.GameId .. " =====")
-
-local ls = player:FindFirstChild("leaderstats")
-if ls then
-    for _, v in ipairs(ls:GetChildren()) do
-        log("leaderstats." .. v.Name .. " = " .. tostring(v.Value))
-    end
-else
-    log("ไม่พบ leaderstats")
-end
-
--- หา Value ที่ชื่อคล้ายเงิน/เวฟ ใน workspace, ReplicatedStorage และตัวผู้เล่น
-local keywords = { "cash", "money", "coin", "gold", "wave", "round", "yen", "gem" }
-local function looksInteresting(name)
-    name = name:lower()
-    for _, k in ipairs(keywords) do
-        if name:find(k) then return true end
-    end
+-- จบบันทึกเองเมื่อแมตช์จบ (ชนะ/แพ้) : ดู 3 อย่าง
+-- 1) ข้อความ Victory / Defeat / Game Over ขึ้นบนจอ (ไม่นับข้อความในหน้าเควส)
+local END_WORDS = { "victory", "defeat", "game over", "you win", "you lose", "you won", "you lost", "mission complete" }
+local function isEndText(lbl)
+    if not (lbl:IsA("TextLabel") or lbl:IsA("TextButton")) then return false end
+    local full = lbl:GetFullName()
+    if full:find("Quest") or full:find("MacroStudio") then return false end
+    local t = (lbl.Text or ""):lower()
+    if #t > 40 then return false end
+    for _, w in ipairs(END_WORDS) do if t:find(w, 1, true) then return true end end
     return false
 end
-
-local watched = {}
-local function scanValues(root, maxDepth)
-    local function walk(obj, d)
-        if d > maxDepth then return end
-        for _, c in ipairs(obj:GetChildren()) do
-            if c:IsA("ValueBase") and looksInteresting(c.Name) and not watched[c] then
-                watched[c] = true
-                log("พบค่า: " .. c:GetFullName() .. " = " .. tostring(c.Value))
-                c.Changed:Connect(function(newVal)
-                    log("ค่าเปลี่ยน: " .. c:GetFullName() .. " -> " .. tostring(newVal))
-                end)
+local function visibleOnScreen(o)
+    local cur = o
+    while cur and cur:IsA("GuiObject") do
+        if not cur.Visible then return false end
+        cur = cur.Parent
+    end
+    return not (cur and cur:IsA("ScreenGui") and not cur.Enabled)
+end
+task.spawn(function()
+    local pg = player:WaitForChild("PlayerGui", 10)
+    if not pg then return end
+    pg.DescendantAdded:Connect(function(d)
+        if State.Recording then
+            task.wait(0.3)
+            if State.Recording and isEndText(d) and visibleOnScreen(d) then stopRecording("แมตช์จบ (" .. d.Text .. ")") end
+        end
+    end)
+    while gui.Parent do
+        task.wait(1)
+        if State.Recording then
+            for _, d in ipairs(pg:GetDescendants()) do
+                if isEndText(d) and visibleOnScreen(d) then stopRecording("แมตช์จบ (" .. d.Text .. ")"); break end
             end
-            walk(c, d + 1)
         end
     end
-    pcall(walk, root, 0)
-end
-
-scanValues(player, 4)
-scanValues(workspace, 3)
-scanValues(ReplicatedStorage, 3)
-
--- Attribute ของผู้เล่น (บางเกมเก็บเงินไว้ตรงนี้)
-for name, val in pairs(player:GetAttributes()) do
-    log("Player attribute: " .. name .. " = " .. tostring(val))
-end
-player.AttributeChanged:Connect(function(name)
-    log("Player attribute เปลี่ยน: " .. name .. " -> " .. tostring(player:GetAttribute(name)))
 end)
-
--- ===== 2) หน้าจอ / เมนู / ปุ่มกดค้าง (ใช้หาระบบเข้าห้องและจอจบแมตช์) =====
-local pg = player:WaitForChild("PlayerGui")
-for _, g in ipairs(pg:GetChildren()) do
-    if g.Name ~= "SurfaceGui" then log("GUI ที่มีตอนเริ่ม: " .. g.Name) end
-end
-pg.ChildAdded:Connect(function(g)
-    log("GUI ใหม่เด้งขึ้น: " .. g.Name)
+-- 2) ยูนิตของเราหายหมด (เกมเคลียร์ด่าน) นานเกิน 3 วิ
+task.spawn(function()
+    local hadTowers, emptySince = false, nil
+    while gui.Parent do
+        task.wait(0.5)
+        if State.Recording then
+            local folder, p, n = workspace:FindFirstChild("Towers"), myPrefix(), 0
+            if folder then for _, m in ipairs(folder:GetChildren()) do if m.Name:sub(1, #p) == p then n += 1 end end end
+            if n > 0 then hadTowers, emptySince = true, nil
+            elseif hadTowers then
+                emptySince = emptySince or os.clock()
+                if os.clock() - emptySince > 3 then stopRecording("ยูนิตถูกเคลียร์ (แมตช์จบ)"); hadTowers = false end
+            end
+        else
+            hadTowers, emptySince = false, nil
+        end
+    end
 end)
+-- 3) กำลังย้ายเซิร์ฟ (กลับ Lobby)
+player.OnTeleport:Connect(function() if State.Recording then stopRecording("ย้ายเซิร์ฟ") end end)
 
--- เมนูที่เปิด/ปิด (เช่น หน้าเลือกด่าน, เลือกจำนวนผู้เล่น, จอจบเกม)
-local function watchVisibility(obj)
-    if obj:IsA("GuiObject") and (obj:IsA("Frame") or obj:IsA("ScrollingFrame") or obj:IsA("ImageLabel")) then
-        local depth, p = 0, obj.Parent
-        while p and p ~= pg do depth += 1; p = p.Parent end
-        if depth <= 3 then
-            obj:GetPropertyChangedSignal("Visible"):Connect(function()
-                if obj.Visible then log("เมนูเปิด: " .. obj:GetFullName()) end
+local function onCall(remote, args)
+    local cashBefore = getCash()
+    if remote == R.Place then
+        task.wait(0.4)
+        if typeof(args[2]) ~= "Vector3" then return end
+        addStep({ Action = "Place", Unit = args[1], Pos = v3ToTable(args[2]), Rot = args[3] or 0, Cost = math.max(0, cashBefore - getCash()) })
+    elseif remote == R.Upgrade or remote == R.Sell then
+        local model = args[1]
+        if typeof(model) ~= "Instance" then return end
+        local ok, piv = pcall(function() return model:GetPivot().Position end)
+        if not ok then return end
+        if remote == R.Upgrade then
+            task.wait(0.4)
+            addStep({ Action = "Upgrade", Unit = unitNameOf(model), Pos = v3ToTable(piv), Cost = math.max(0, cashBefore - getCash()) })
+        else
+            addStep({ Action = "Sell", Unit = unitNameOf(model), Pos = v3ToTable(piv), Cost = 0 })
+        end
+    elseif remote == R.Skip then
+        if args[1] == true then addStep({ Action = "Skip", Cost = 0 }) end
+    elseif remote == R.Speed then
+        addStep({ Action = "Speed", Value = args[1], Cost = 0 })
+    elseif remote == R.Difficulty then
+        addStep({ Action = "Difficulty", Value = args[1], Cost = 0 })
+    else
+        return
+    end
+    local last = State.Macro[#State.Macro]
+    if last then setStatus("บันทึก: " .. stepText(#State.Macro, last)) end
+    refreshSteps()
+end
+
+-- จำชื่อด่าน: ปุ่มด่านที่กดล่าสุด + คำขอ Choose ตอนกด OPEN PORTAL
+local lastMapLabel
+local function onMatchCall(args)
+    if args[1] ~= "Choose" or type(args[2]) ~= "string" then return end
+    local id = args[2]
+    Settings.PendingMap, Settings.PendingDone = id, false
+    if lastMapLabel and Settings.MapNames[id] ~= lastMapLabel then
+        Settings.MapNames[id] = lastMapLabel
+        toast("จำด่านใหม่: " .. lastMapLabel .. " = " .. id, Theme.Accent2)
+        task.defer(function() mapCycler.Render(); refreshConfig() end)
+    elseif not Settings.MapNames[id] then
+        Settings.MapNames[id] = id
+    end
+    saveSettings()
+end
+task.spawn(function()
+    local maps
+    for _ = 1, 20 do
+        maps = guiPath("Frames", "MatchConsole", "Body", "Main", "Box", "Maps")
+        if maps then break end
+        task.wait(0.5)
+    end
+    if not maps then return end
+    local function watch(b)
+        if b:IsA("GuiButton") then
+            b.Activated:Connect(function()
+                local t = b:IsA("TextButton") and b.Text or ""
+                if t == "" then local l = b:FindFirstChildWhichIsA("TextLabel", true); t = l and l.Text or "" end
+                if t ~= "" then lastMapLabel = t end
             end)
         end
     end
-end
-for _, d in ipairs(pg:GetDescendants()) do watchVisibility(d) end
+    for _, d in ipairs(maps:GetDescendants()) do watch(d) end
+    maps.DescendantAdded:Connect(watch)
+end)
 
-pg.DescendantAdded:Connect(function(d)
-    watchVisibility(d)
-    if d:IsA("TextLabel") or d:IsA("TextButton") then
-        task.defer(function()
-            local txt = (d.Text or ""):lower()
-            if txt:find("victory") or txt:find("defeat") or txt:find("game over") or txt:find("replay")
-                or txt:find("play again") or txt:find("lobby") or txt:find("return")
-                or txt:find("ชนะ") or txt:find("แพ้") then
-                log("ข้อความน่าสนใจ: \"" .. d.Text .. "\" ที่ " .. d:GetFullName())
+local watched = {}
+for _, r in pairs(R) do watched[r] = true end
+if typeof(hookmetamethod) == "function" then
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        if not checkcaller() then
+            if self == MatchRemote then
+                if getnamecallmethod() == "FireServer" then local a = { ... }; task.spawn(onMatchCall, a) end
+            elseif State.Recording and watched[self] then
+                local m = getnamecallmethod()
+                if m == "InvokeServer" or m == "FireServer" then local a = { ... }; task.spawn(onCall, self, a) end
             end
-        end)
-    end
-end)
-
--- ปุ่มที่ผู้เล่นกดในเมนู (บอกชื่อปุ่มและข้อความบนปุ่ม)
-local function watchButton(b)
-    if b:IsA("GuiButton") then
-        b.Activated:Connect(function()
-            local label = b:IsA("TextButton") and b.Text or ""
-            if label == "" then
-                local t = b:FindFirstChildWhichIsA("TextLabel", true)
-                label = t and t.Text or ""
-            end
-            log("กดปุ่ม: " .. b:GetFullName() .. (label ~= "" and (" [" .. label .. "]") or ""))
-        end)
-    end
-end
-for _, d in ipairs(pg:GetDescendants()) do watchButton(d) end
-pg.DescendantAdded:Connect(watchButton)
-
--- ปุ่มกดค้าง E (ProximityPrompt) เช่น ประตูหรือพอร์ทัลเข้าด่าน
-local PPS = game:GetService("ProximityPromptService")
-PPS.PromptTriggered:Connect(function(prompt)
-    log("กดปุ่มค้าง (Prompt): " .. prompt:GetFullName() .. " [" .. prompt.ActionText .. " / " .. prompt.ObjectText .. "]")
-end)
-
--- ตำแหน่งตัวละครตอนเดินเข้าโซน/พอร์ทัล
-local function watchCharacter(char)
-    local hrp = char:WaitForChild("HumanoidRootPart", 10)
-    if not hrp then return end
-    hrp.Touched:Connect(function(part)
-        local n = part.Name:lower()
-        if n:find("portal") or n:find("zone") or n:find("queue") or n:find("pad") or n:find("elevator") or n:find("join") then
-            log("เดินชน: " .. part:GetFullName() .. " ที่ตำแหน่ง " .. describe(hrp.Position))
         end
-    end)
-end
-if player.Character then task.spawn(watchCharacter, player.Character) end
-player.CharacterAdded:Connect(watchCharacter)
-
--- กำลังจะย้ายเซิร์ฟ (เข้าด่าน / กลับ Lobby)
-player.OnTeleport:Connect(function(state, placeId)
-    log("กำลังย้ายเซิร์ฟ: " .. tostring(state) .. " ไป PlaceId " .. tostring(placeId))
-end)
-
--- ===== 3) ดักชื่อคำขอที่ส่งไปเซิร์ฟเวอร์ =====
--- คำขอที่ส่งถี่มาก (เช่นอัปเดตตำแหน่งเมาส์) จะพิมพ์แค่ 3 ครั้งแรก แล้วสรุปจำนวนทีหลัง
-local counts = {}
-local MAX_PRINT = 6
-
-local function onRemoteCall(remote, method, args)
-    local name = remote:GetFullName()
-    counts[name] = (counts[name] or 0) + 1
-    if counts[name] <= MAX_PRINT then
-        local parts = {}
-        for i = 1, (args.n or #args) do
-            table.insert(parts, "  arg" .. i .. " = " .. describe(args[i]))
-        end
-        log("คำขอ " .. method .. " -> " .. name .. "\n" .. (#parts > 0 and table.concat(parts, "\n") or "  (ไม่มีข้อมูล)"))
-    elseif counts[name] == MAX_PRINT + 1 then
-        log("(" .. name .. " ส่งถี่ จะไม่พิมพ์ซ้ำแล้ว ดูจำนวนรวมตอนสรุป)")
-    end
-end
-
-local hooked = false
-if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
-    local old
-    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        local method = getnamecallmethod()
-        if (method == "FireServer" or method == "InvokeServer") and not checkcaller() then
-            local args = table.pack(...)
-            task.spawn(onRemoteCall, self, method, args)
-        end
-        return old(self, ...)
+        return oldNamecall(self, ...)
     end))
-    hooked = true
-elseif typeof(getrawmetatable) == "function" then
-    local mt = getrawmetatable(game)
-    local old = mt.__namecall
-    setreadonly(mt, false)
-    mt.__namecall = newcclosure(function(self, ...)
-        local method = getnamecallmethod()
-        if (method == "FireServer" or method == "InvokeServer") and not checkcaller() then
-            local args = table.pack(...)
-            task.spawn(onRemoteCall, self, method, args)
-        end
-        return old(self, ...)
-    end)
-    setreadonly(mt, true)
-    hooked = true
 end
 
-log(hooked and "ดักคำขอพร้อมแล้ว เล่นได้เลย" or "executor นี้ดักคำขอไม่ได้ (ไม่มี hookmetamethod/getrawmetatable)")
+----------------------------------------------------------------------
+-- เล่นมาโคร
+----------------------------------------------------------------------
+local placedByMacro, placedAt = {}, {}
 
--- ===== 4) สรุปทุก 60 วินาที =====
+local function nearbyOffsets(radius)
+    local list, ring = {}, 1
+    while ring * 1.5 <= radius + 0.01 do
+        local r = ring * 1.5
+        local count = math.max(8, math.ceil(2 * math.pi * r / 2))
+        for k = 0, count - 1 do
+            local a = (k / count) * math.pi * 2
+            table.insert(list, Vector3.new(math.cos(a) * r, 0, math.sin(a) * r))
+        end
+        ring += 1
+    end
+    return list
+end
+local function towerForStep(step)
+    local pos = tableToV3(step.Pos)
+    for _, e in ipairs(placedAt) do
+        if e.model and e.model.Parent and e.unit == step.Unit and Vector2.new(e.orig.X - pos.X, e.orig.Z - pos.Z).Magnitude < 3 then return e.model end
+    end
+    return findTower(step.Unit, pos, 3)
+end
+local function waitCash(cost)
+    while State.Playing and getCash() < cost do
+        setStatus("รอเงิน $" .. fmtMoney(cost) .. "  (มี $" .. fmtMoney(getCash()) .. ")")
+        task.wait(0.2)
+    end
+    return State.Playing
+end
+local function tryPlaceAt(step, target, cost, mode, tries, waitTime)
+    for _ = 1, tries do
+        if not State.Playing then return nil end
+        local existing = findTower(step.Unit, target, 2, placedByMacro)
+        if existing then return existing end
+        if mode == "Time" or getCash() >= cost then
+            pcall(function() R.Place:InvokeServer(step.Unit, target, step.Rot or 0) end)
+        end
+        task.wait(waitTime or 0.4)
+    end
+    return findTower(step.Unit, target, 2, placedByMacro)
+end
+
+local currentDifficulty = function() return Settings.Difficulty end
+local function applySpeed()
+    if Settings.GameSpeed > 0 and R.Speed then pcall(function() R.Speed:FireServer(Settings.GameSpeed) end) end
+end
+local function voteDifficulty()
+    local d = currentDifficulty()
+    if d ~= "" and R.Difficulty then pcall(function() R.Difficulty:FireServer(d) end) end
+end
+
+local function doStep(step)
+    local mode, cost = Settings.Mode, step.Cost or 0
+    local fastUp = Settings.FastUpgrade and step.Action == "Upgrade"
+    if step.Action == "Place" then State.WaitingPlace = true end -- กันอัปอัตโนมัติแย่งเงินตอนรอวาง
+    if not fastUp and mode ~= "Time" and cost > 0 and not waitCash(cost) then State.WaitingPlace = false; return end
+    if step.Action == "Place" and R.Place then
+        local pos, placed = tableToV3(step.Pos), nil
+        if Settings.NearbyFallback then
+            -- โหมดวางจุดใกล้เคียง: ไม่ลองจุดเดิม วางจุดรอบๆ ทันทีที่ถึงเวลา (ไล่จากใกล้ไปไกล)
+            State.WaitingPlace = true
+            if cost > 0 and mode ~= "Time" and not waitCash(cost) then State.WaitingPlace = false; return end
+            do
+                local deadline = os.clock() + 25 -- ตัวใหม่อาจแพงกว่า: วนหาจุดซ้ำจนเงินพอ (สูงสุด 25 วิ)
+                while not placed and os.clock() < deadline do
+                    for _, off in ipairs(nearbyOffsets(Settings.NearbyRadius)) do
+                        if not State.Playing then State.WaitingPlace = false; return end
+                        setStatus("วางจุดใกล้เคียง " .. tostring(step.Unit) .. " ห่าง " .. string.format("%.1f", off.Magnitude))
+                        placed = tryPlaceAt(step, pos + off, cost, "Time", 1, 0.12)
+                        if placed then break end
+                    end
+                    if placed then break end
+                end
+            end
+        else
+            placed = tryPlaceAt(step, pos, cost, mode, 15, 0.4)
+        end
+        State.WaitingPlace = false
+        if placed then
+            placedByMacro[placed] = true
+            table.insert(placedAt, { orig = pos, unit = step.Unit, model = placed })
+        else
+            toast("วาง " .. tostring(step.Unit) .. " ไม่สำเร็จ ข้ามไป", Theme.Yellow)
+        end
+    elseif step.Action == "Upgrade" and R.Upgrade then
+        if fastUp then
+            -- อัปทันทีที่เงินพอ: กดซ้ำตัวนี้จนอัปสำเร็จ (เงินลด) ไม่สนราคาที่บันทึกไว้
+            -- ระหว่างนี้ "อัปทุกตัวอัตโนมัติ" จะหยุดชั่วคราว ไม่ให้ไปอัปตัวอื่นแย่งเงิน
+            State.WaitingUpgrade = true
+            local deadline, ok = os.clock() + 40, false
+            while State.Playing and os.clock() < deadline do
+                local t = towerForStep(step)
+                if not t then
+                    setStatus("หา " .. tostring(step.Unit) .. " ไม่เจอ รอสักครู่...")
+                    task.wait(0.5)
+                else
+                    local before = getCash()
+                    pcall(function() R.Upgrade:InvokeServer(t) end)
+                    task.wait(0.25)
+                    if getCash() < before then ok = true; break end
+                    setStatus("รอเงินอัป " .. tostring(step.Unit) .. " (มี $" .. fmtMoney(getCash()) .. ")")
+                    task.wait(0.3)
+                end
+            end
+            State.WaitingUpgrade = false
+            if not ok then toast("อัป " .. tostring(step.Unit) .. " ไม่ทันใน 40 วิ ข้ามไป", Theme.Yellow) end
+            if ok and Settings.UpDelay > 0 then task.wait(Settings.UpDelay) end
+        else
+            local t = towerForStep(step)
+            if t then pcall(function() R.Upgrade:InvokeServer(t) end) end
+        end
+    elseif step.Action == "Sell" and R.Sell then
+        local t = towerForStep(step)
+        if t then placedByMacro[t] = nil; pcall(function() R.Sell:InvokeServer(t) end) end
+    elseif step.Action == "Skip" and R.Skip then
+        R.Skip:FireServer(true)
+    elseif step.Action == "Speed" and R.Speed then
+        R.Speed:FireServer(Settings.GameSpeed > 0 and Settings.GameSpeed or step.Value)
+    elseif step.Action == "Difficulty" and R.Difficulty then
+        local d = currentDifficulty()
+        R.Difficulty:FireServer(d ~= "" and d or step.Value)
+    end
+end
+
+local onMacroFinished = function() end -- กำหนดในส่วน Play
+
+local function stopPlaying(msg, finished)
+    if not State.Playing then return end
+    State.Playing = false
+    playBtn.Text = "▶  เล่นมาโคร"
+    tween(playBtn, 0.2, { BackgroundColor3 = Theme.Green })
+    setPill()
+    setStatus((msg or "หยุดแล้ว") .. " • " .. State.Name .. " • " .. fmtTime(os.clock() - State.PlayStart))
+    refreshSteps()
+    onMacroFinished(finished)
+end
+
+local autoCountdown = false
+local function startPlaying()
+    if State.Recording then toast("หยุดบันทึกก่อน", Theme.Yellow); return end
+    if autoCountdown then
+        autoCountdown = false; playBtn.Text = "▶  เล่นมาโคร"; setStatus("ยกเลิกเล่นอัตโนมัติ"); toast("ยกเลิกแล้ว", Theme.Yellow); return
+    end
+    if State.Playing then stopPlaying("หยุดแล้ว", false); return end
+    if #State.Macro == 0 then toast("เลือกมาโครก่อน", Theme.Yellow); return end
+    if not inMatch() then toast("เล่นได้เฉพาะในแมตช์", Theme.Yellow); return end
+    closeDropdown()
+    State.Playing, State.StepIndex, State.PlayStart = true, 0, os.clock()
+    placedByMacro, placedAt = {}, {}
+    voteDifficulty(); applySpeed()
+    playBtn.Text = "■  หยุดเล่น"
+    tween(playBtn, 0.2, { BackgroundColor3 = Theme.Red })
+    setPill()
+    toast("เริ่มเล่น " .. State.Name .. " (" .. MODE_TH[Settings.Mode] .. ")", Theme.Green)
+    task.spawn(function()
+        for i, step in ipairs(State.Macro) do
+            if not State.Playing then return end
+            State.StepIndex = i
+            if Settings.Mode ~= "Money" then
+                local due = (step.Time or 0) - ((Settings.FastUpgrade and step.Action == "Upgrade") and Settings.EarlySec or 0)
+                while State.Playing and os.clock() - State.PlayStart < due do
+                    setStatus("รอเวลา → " .. stepText(i, step)); task.wait(0.1)
+                end
+            end
+            if not State.Playing then return end
+            setStatus("กำลังทำ " .. stepText(i, step))
+            refreshSteps()
+            doStep(step)
+            task.wait(0.15)
+        end
+        stopPlaying("เล่นครบทุกขั้นแล้ว ✅", true)
+    end)
+end
+playBtn = button(testCard, "▶  เล่นมาโคร", Theme.Green, 5, startPlaying)
+
+----------------------------------------------------------------------
+-- CONFIG: มาโครประจำแต่ละด่าน
+----------------------------------------------------------------------
+card(pConfig, 1, "มาโครประจำด่าน", "เลือกมาโครให้แต่ละด่าน เข้าด่านนั้นเมื่อไร มาโครจะเล่นเอง • โหมด ความยาก ความเร็ว ใช้ค่าจากหน้า Main • ด่านใหม่จะขึ้นเองหลังกด OPEN PORTAL ด้วยมือ")
+local configList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2, Parent = pConfig }, { vlist(8) })
+
+refreshConfig = function()
+    for _, c in ipairs(configList:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+    local macros = listMacros()
+    table.insert(macros, 1, "")
+    for i, id in ipairs(mapIds()) do
+        local cfg = mapCfg(id)
+        local c = card(configList, i, i .. ".  " .. mapLabel(id), id)
+        cycler(c, 1, "🎬 มาโคร:", function() return macros end, function() return cfg.Macro end,
+            function(v) cfg.Macro = v; saveSettings(); refreshPlaylist() end, function(v) return v ~= "" and v or "(ยังไม่ตั้ง)" end)
+    end
+end
+
+----------------------------------------------------------------------
+-- PLAY: คิวด่าน (เช่น 1-3-5-4-2) + วนลูป
+----------------------------------------------------------------------
+local queueCard = card(pPlay, 1, "คิวด่าน", "พิมพ์เลขด่านตามหน้า Config เช่น 1-3-5-4-2 แล้วกดตั้งคิว • จบด่านแล้วกลับ Lobby และเปิดด่านต่อไปเอง")
+local queueBox = textbox(queueCard, "เช่น 1-3-5-4-2", 1)
+button(queueCard, "✔  ตั้งคิว", Theme.Accent, 2, function()
+    local ids, list = mapIds(), {}
+    for num in queueBox.Text:gmatch("%d+") do
+        local id = ids[tonumber(num)]
+        if id then table.insert(list, id) else toast("ไม่มีด่านเลข " .. num, Theme.Red) end
+    end
+    if #list == 0 then toast("ยังไม่มีด่านในคิว", Theme.Yellow); return end
+    Settings.Playlist, Settings.PlayIndex = list, 1
+    saveSettings(); refreshPlaylist()
+    toast("ตั้งคิว " .. #list .. " ด่านแล้ว", Theme.Green)
+end)
+local playlistFrame = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 3, Parent = queueCard }, { vlist(4) })
+
+local runCard = card(pPlay, 2, "ควบคุม")
+local queueStatus = label(runCard, "", 12, Theme.Text, true, 1)
+toggle(runCard, "วนลูป", "เล่นครบคิวแล้วเริ่มด่านแรกใหม่", Settings.PlayLoop, 2, function(v) Settings.PlayLoop = v; saveSettings() end)
+local queueBtn
+local function renderQueueBtn()
+    queueBtn.Text = Settings.PlayEnabled and "■  หยุดคิว" or "▶  เริ่มคิว"
+    queueBtn.BackgroundColor3 = Settings.PlayEnabled and Theme.Red or Theme.Green
+end
+local function startQueueHere() end -- กำหนดด้านล่าง
+queueBtn = button(runCard, "", Theme.Green, 4, function()
+    if Settings.PlayEnabled then
+        Settings.PlayEnabled = false; saveSettings(); toast("หยุดคิวแล้ว", Theme.Yellow)
+        sendWebhook("คิวหยุดแล้ว ⏹", "หยุดที่ด่าน " .. Settings.PlayIndex .. "/" .. #Settings.Playlist, 15105570)
+    else
+        if #Settings.Playlist == 0 then toast("ตั้งคิวก่อน", Theme.Yellow); return end
+        for _, id in ipairs(Settings.Playlist) do
+            if mapCfg(id).Macro == "" then toast("ด่าน " .. mapLabel(id) .. " ยังไม่ได้ตั้งมาโคร (หน้า Config)", Theme.Yellow); return end
+        end
+        Settings.PlayEnabled, Settings.PendingDone, Settings.Rounds = true, false, 0
+        saveSettings(); toast("เริ่มคิว " .. #Settings.Playlist .. " ด่าน", Theme.Green)
+        startQueueHere()
+    end
+    renderQueueBtn(); refreshPlaylist(); setPill()
+end)
+local resetRow = hrow(runCard, 5, 32)
+halfBtn(resetRow, "⏮ เริ่มด่านแรกใหม่", Theme.CardHi, 1, function() Settings.PlayIndex = 1; Settings.PendingDone = false; saveSettings(); refreshPlaylist() end)
+halfBtn(resetRow, "⏭ ข้ามด่านนี้", Theme.CardHi, 2, function()
+    Settings.PlayIndex = (Settings.PlayIndex % math.max(1, #Settings.Playlist)) + 1; saveSettings(); refreshPlaylist()
+end)
+
+refreshPlaylist = function()
+    for _, c in ipairs(playlistFrame:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+    for i, id in ipairs(Settings.Playlist) do
+        local cur = i == Settings.PlayIndex
+        local f = new("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = cur and Theme.CardHi or Theme.Field, LayoutOrder = i, Parent = playlistFrame }, { corner(7) })
+        if cur then stroke(Theme.Accent).Parent = f end
+        local m = mapCfg(id).Macro
+        new("TextLabel", { Size = UDim2.new(1, -40, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1,
+            Text = (cur and "▶ " or "") .. i .. ". " .. mapLabel(id) .. "   •   " .. (m ~= "" and m or "⚠ ไม่มีมาโคร"),
+            Font = cur and Enum.Font.GothamBold or Enum.Font.Gotham, TextSize = 11, TextColor3 = m ~= "" and Theme.Text or Theme.Yellow,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = f })
+        local x = new("TextButton", { Size = UDim2.new(0, 22, 0, 20), Position = UDim2.new(1, -26, 0.5, -10), BackgroundColor3 = Theme.Card, Text = "×",
+            Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Red, Parent = f }, { corner(5) })
+        x.MouseButton1Click:Connect(function()
+            table.remove(Settings.Playlist, i)
+            if Settings.PlayIndex > #Settings.Playlist then Settings.PlayIndex = 1 end
+            saveSettings(); refreshPlaylist()
+        end)
+    end
+    local total = #Settings.Playlist
+    queueStatus.Text = total == 0 and "ยังไม่มีคิว"
+        or ((Settings.PlayEnabled and "กำลังทำงาน • " or "หยุดอยู่ • ") .. "ด่าน " .. Settings.PlayIndex .. "/" .. total .. " • เล่นไปแล้ว " .. Settings.Rounds .. " รอบ")
+end
+
+-- ปุ่ม Replay ของเกม: หาปุ่มที่มองเห็นอยู่และมีคำว่า replay / play again / retry / restart
+local REPLAY_WORDS = { "replay", "play again", "retry", "restart", "again", "เล่นอีก" }
+local function findReplayButton()
+    local pg = player:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("GuiButton") and visibleOnScreen(d) and not d:GetFullName():find("Quest") then
+            local t = d:IsA("TextButton") and d.Text or ""
+            if t == "" then local l = d:FindFirstChildWhichIsA("TextLabel", true); t = l and l.Text or "" end
+            local name = (t .. " " .. d.Name):lower()
+            for _, w in ipairs(REPLAY_WORDS) do
+                if name:find(w, 1, true) then return d end
+            end
+        end
+    end
+    return nil
+end
+-- ถ้ากด Replay แล้วเกมเริ่มใหม่ในเซิร์ฟเดิม (ไม่ย้ายเซิร์ฟ): รอยูนิตหาย แล้วเล่นมาโครใหม่
+local function replayInPlace()
+    task.spawn(function()
+        local t0 = os.clock()
+        while os.clock() - t0 < 60 and gui.Parent do
+            task.wait(1)
+            local folder, p, n = workspace:FindFirstChild("Towers"), myPrefix(), 0
+            if folder then for _, m in ipairs(folder:GetChildren()) do if m.Name:sub(1, #p) == p then n += 1 end end end
+            if n == 0 and inMatch() and os.clock() - t0 > 3 then
+                task.wait(2)
+                setStatus("เกมเริ่มใหม่แล้ว • เล่นมาโครอีกครั้ง")
+                voteDifficulty(); applySpeed()
+                startPlaying()
+                return
+            end
+        end
+    end)
+end
+
+-- เมื่อมาโครเล่นจบ (ใช้กับคิว)
+onMacroFinished = function(finished)
+    local mapName = Settings.PendingMap ~= "" and mapLabel(Settings.PendingMap) or "-"
+    if Settings.NotifyMatch then
+        sendWebhook(finished and "มาโครเล่นจบ ✅" or "มาโครหยุด ⏹",
+            string.format("**ด่าน:** %s\n**มาโคร:** %s\n**ขั้นที่ทำ:** %d/%d\n**เวลา:** %s\n**เงินตอนจบ:** $%s",
+                mapName, State.Name, State.StepIndex, #State.Macro, fmtTime(os.clock() - State.PlayStart), fmtMoney(getCash())),
+            finished and 4646020 or 15105570)
+    end
+    if not Settings.PlayEnabled and finished and Settings.EndAction ~= "None" then
+        Settings.ReplayActive = Settings.EndAction == "Replay"
+        saveSettings()
+        task.spawn(function()
+            for s = Settings.ReturnDelay, 1, -1 do
+                if Settings.EndAction == "None" or not gui.Parent then return end
+                setStatus((Settings.ReplayActive and "เล่นอีกครั้ง" or "กลับ Lobby") .. " ใน " .. s .. " วิ")
+                task.wait(1)
+            end
+            if Settings.EndAction == "Replay" then
+                -- 1) หาปุ่ม Replay ของเกมแล้วกด (รอปุ่มขึ้นได้ถึง 20 วิ)
+                local deadline = os.clock() + 20
+                while os.clock() < deadline and gui.Parent do
+                    local b = findReplayButton()
+                    if b and clickButton(b) then
+                        toast("กดปุ่ม \"" .. (b:IsA("TextButton") and b.Text or b.Name) .. "\" ให้แล้ว", Theme.Green)
+                        replayInPlace()
+                        return
+                    end
+                    setStatus("เล่นอีกครั้ง: กำลังหาปุ่ม Replay...")
+                    task.wait(1)
+                end
+                -- 2) ไม่เจอปุ่ม: กลับ Lobby แล้วเปิดด่านเดิม
+                Settings.ReplayPending = true; saveSettings()
+                toast("ไม่เจอปุ่ม Replay • กลับ Lobby แล้วเปิดด่านเดิม", Theme.Yellow)
+                teleportLobby()
+            elseif Settings.EndAction == "Lobby" then
+                teleportLobby()
+            end
+        end)
+    end
+    if Settings.PlayEnabled and finished then
+        Settings.PendingDone = true
+        saveSettings()
+        task.spawn(function()
+            for s = Settings.ReturnDelay, 1, -1 do
+                if not Settings.PlayEnabled or not gui.Parent then return end
+                setStatus("คิว: กลับ Lobby ใน " .. s .. " วิ")
+                task.wait(1)
+            end
+            if Settings.PlayEnabled then teleportLobby() end
+        end)
+    end
+end
+
+-- ทำงานของคิวตามที่อยู่ตอนนี้ (Lobby หรือแมตช์)
+startQueueHere = function()
+    if not Settings.PlayEnabled or #Settings.Playlist == 0 then return end
+    if inLobby() then
+        if Settings.PendingDone then
+            Settings.PendingDone = false
+            Settings.Rounds += 1
+            Settings.PlayIndex += 1
+            if Settings.PlayIndex > #Settings.Playlist then
+                if Settings.PlayLoop then
+                    Settings.PlayIndex = 1
+                else
+                    Settings.PlayEnabled = false; Settings.PlayIndex = 1; saveSettings()
+                    if Settings.NotifyQueue then sendWebhook("เล่นครบคิวแล้ว 🎉", "เล่นครบ " .. #Settings.Playlist .. " ด่าน", 4646020) end
+                    toast("เล่นครบคิวแล้ว", Theme.Green); renderQueueBtn(); refreshPlaylist(); setPill()
+                    return
+                end
+                if Settings.NotifyQueue then sendWebhook("ครบ 1 รอบคิว 🔁", "เริ่มด่านแรกใหม่ • รวม " .. Settings.Rounds .. " ด่าน", 7239935) end
+            end
+            saveSettings()
+        end
+        refreshPlaylist()
+        local id = Settings.Playlist[Settings.PlayIndex]
+        task.spawn(function()
+            for s = 5, 1, -1 do
+                if not Settings.PlayEnabled or not gui.Parent then return end
+                setStatus("คิว: เปิดห้อง " .. mapLabel(id) .. " ใน " .. s .. " วิ")
+                task.wait(1)
+            end
+            if Settings.PlayEnabled then openRoom(id) end
+        end)
+    elseif inMatch() and not Settings.PendingDone and Settings.PendingMap ~= "" then
+        local macroName = mapCfg(Settings.PendingMap).Macro
+        if macroName == "" or not loadMacro(macroName) then
+            toast("ด่านนี้ยังไม่มีมาโคร", Theme.Yellow); return
+        end
+        refreshMacroSelect(); refreshSteps()
+        task.spawn(function()
+            task.wait(1); voteDifficulty(); applySpeed()
+            autoCountdown = true
+            for s = 5, 1, -1 do
+                if not autoCountdown or not gui.Parent then return end
+                setStatus("คิว: เล่น " .. macroName .. " ใน " .. s .. " วิ (กดปุ่มเล่นในหน้า Macro เพื่อยกเลิก)")
+                playBtn.Text = "✕  ยกเลิก (" .. s .. ")"
+                task.wait(1)
+            end
+            if not autoCountdown then return end
+            autoCountdown = false
+            startPlaying()
+        end)
+    end
+end
+
+----------------------------------------------------------------------
+-- MISC
+----------------------------------------------------------------------
+local rewardCard = card(pMisc, 1, "รับของรางวัลอัตโนมัติ", "ทำงานเมื่ออยู่ใน Lobby • เปิดแล้วรับทันที และรับซ้ำทุก 5 นาที")
+local function claimPlaytime(silent)
+    if not PlaytimeRemote then if not silent then toast("ไม่พบ PlaytimeAction (อยู่ Lobby หรือยัง?)", Theme.Red) end; return end
+    task.spawn(function()
+        for i = 1, 8 do pcall(function() PlaytimeRemote:FireServer("Claim", i) end); task.wait(0.3) end
+        if not silent then toast("กดรับรางวัลเวลาเล่นครบ 8 ช่องแล้ว", Theme.Green) end
+    end)
+end
+local function claimPass(silent)
+    local b = guiPath("Frames", "SeasonPass", "Body", "Main", "Progress", "ClaimAll")
+    if not b then if not silent then toast("ไม่พบปุ่ม Claim All (อยู่ Lobby หรือยัง?)", Theme.Red) end; return end
+    if clickButton(b) then if not silent then toast("กด Claim All Season Pass แล้ว", Theme.Green) end
+    elseif not silent then toast("executor นี้กดปุ่มแทนไม่ได้", Theme.Red) end
+end
+toggle(rewardCard, "🎁 รางวัลเวลาเล่น (Playtime)", "รับครบ 8 ช่อง", Settings.AutoClaimPlaytime, 1, function(v)
+    Settings.AutoClaimPlaytime = v; saveSettings()
+    if v and inLobby() then claimPlaytime(false) end
+end)
+toggle(rewardCard, "🏆 รางวัล Season Pass", "กด Claim All ให้", Settings.AutoClaimPass, 2, function(v)
+    Settings.AutoClaimPass = v; saveSettings()
+    if v and inLobby() then claimPass(false) end
+end)
+label(rewardCard, "เกมพาส (Game Pass) ต้องซื้อด้วย Robux เท่านั้น สคริปต์รับให้ไม่ได้", 10, Theme.Sub, false, 4)
+
+local utilCard = card(pMisc, 2, "ทั่วไป")
+stepper(utilCard, 0, "ขนาดหน้าต่าง % (0 = อัตโนมัติ)", function() return math.floor((Settings.UiScale or 0) * 100 + 0.5) end, function(v)
+    if v > 0 and v < 60 then v = 60 end
+    Settings.UiScale = v / 100; saveSettings(); applyScale()
+end, 0, 200, 10)
+local afkConn
+local function applyAfk(on)
+    if afkConn then afkConn:Disconnect(); afkConn = nil end
+    if on then afkConn = player.Idled:Connect(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end) end
+end
+toggle(utilCard, "กัน AFK", "กันโดนเตะเมื่อไม่ขยับ 20 นาที", Settings.AntiAfk, 1, function(v) Settings.AntiAfk = v; applyAfk(v); saveSettings() end)
+applyAfk(Settings.AntiAfk)
+toggle(utilCard, "ปฏิเสธคำขอเทรดอัตโนมัติ", "กด DECLINE ให้เองเมื่อมีคนขอเทรด", Settings.AutoDeclineTrade, 2, function(v) Settings.AutoDeclineTrade = v; saveSettings() end)
+if typeof(setfpscap) == "function" then
+    toggle(utilCard, "จำกัด FPS 30", "ลดความร้อน ประหยัดแบต", Settings.FpsCap, 3, function(v) Settings.FpsCap = v; setfpscap(v and 30 or 0); saveSettings() end)
+    if Settings.FpsCap then setfpscap(30) end
+end
+local tpRow = hrow(utilCard, 4, 32)
+halfBtn(tpRow, "⌂ กลับ Lobby", Theme.CardHi, 1, teleportLobby)
+halfBtn(tpRow, "⟳ เข้าเซิร์ฟใหม่", Theme.CardHi, 2, function()
+    toast("กำลังเข้าใหม่...", Theme.Accent)
+    pcall(function() TeleportService:Teleport(game.PlaceId, player) end)
+end)
+
+local infoCard = card(pMisc, 3, "ข้อมูลระบบ")
+label(infoCard, "ผู้เล่น: " .. player.Name, 11, Theme.Sub, false, 1)
+label(infoCard, "ระบบไฟล์: " .. (canFile and "✓" or "✗") .. "    บันทึกคำสั่ง: " .. (typeof(hookmetamethod) == "function" and "✓" or "✗")
+    .. "    ส่ง Discord: " .. (httpRequest and "✓" or "✗") .. "    กดปุ่มแทน: " .. ((typeof(firesignal) == "function" or typeof(getconnections) == "function") and "✓" or "✗"), 11, Theme.Sub, false, 2)
+
+----------------------------------------------------------------------
+-- WEBHOOK
+----------------------------------------------------------------------
+local whCard = card(pWebhook, 1, "Discord Webhook", "วางลิงก์ WEBHOOK_URL ของช่อง Discord (เก็บในเครื่องเท่านั้น ไม่อยู่ในไฟล์สคริปต์)")
+local whBox = textbox(whCard, "https://discord.com/api/webhooks/...", 1, Settings.Webhook)
+whBox.FocusLost:Connect(function()
+    Settings.Webhook = (whBox.Text:gsub("%s", ""))
+    saveSettings()
+    toast(Settings.Webhook ~= "" and "บันทึก Webhook แล้ว" or "ปิด Webhook แล้ว", Theme.Green)
+end)
+button(whCard, "📨  ส่งข้อความทดสอบ", Theme.Accent, 2, function()
+    if Settings.Webhook == "" then toast("ยังไม่ได้ใส่ Webhook", Theme.Yellow); return end
+    if not httpRequest then toast("executor นี้ส่ง Discord ไม่ได้", Theme.Red); return end
+    sendWebhook("ทดสอบการเชื่อมต่อ ✅", "Macro Studio ส่งข้อความเข้า Discord ได้แล้ว", 4646020)
+    toast("ส่งแล้ว ลองดูใน Discord", Theme.Green)
+end)
+local notiCard = card(pWebhook, 2, "แจ้งเตือนเมื่อ")
+toggle(notiCard, "มาโครเล่นจบ / หยุด", "สรุปด่าน มาโคร เวลา เงิน", Settings.NotifyMatch, 1, function(v) Settings.NotifyMatch = v; saveSettings() end)
+toggle(notiCard, "คิวครบรอบ / เล่นครบคิว", nil, Settings.NotifyQueue, 2, function(v) Settings.NotifyQueue = v; saveSettings() end)
+
+----------------------------------------------------------------------
+-- งานเบื้องหลัง
+----------------------------------------------------------------------
+-- ตัวเลขสด
 task.spawn(function()
-    while task.wait(60) do
-        local list = {}
-        for name, n in pairs(counts) do
-            table.insert(list, { name = name, n = n })
+    while gui.Parent do
+        whereText.Text = inMatch() and ("🎮 ในแมตช์" .. (Settings.PendingMap ~= "" and (" • " .. mapLabel(Settings.PendingMap)) or ""))
+            or (inLobby() and "⌂ อยู่ใน Lobby" or "⏳ กำลังโหลด...")
+        local c = inMatch() and getCash() or (leaderstat("Coins") and leaderstat("Coins").Value or 0)
+        moneyVal.Text = (inMatch() and "$" or "🪙 ") .. fmtMoney(c)
+        if State.Recording then
+            timeVal.Text = fmtTime(os.clock() - State.RecordStart); stepVal.Text = tostring(#State.Macro)
+            progFill.Size = UDim2.new(0, 0, 1, 0)
+        elseif State.Playing then
+            timeVal.Text = fmtTime(os.clock() - State.PlayStart); stepVal.Text = State.StepIndex .. "/" .. #State.Macro
+            tween(progFill, 0.3, { Size = UDim2.new(#State.Macro > 0 and State.StepIndex / #State.Macro or 0, 0, 1, 0) })
+        else
+            timeVal.Text = "0:00"; stepVal.Text = tostring(#State.Macro)
         end
-        table.sort(list, function(a, b) return a.n > b.n end)
-        local lines = { "----- สรุปจำนวนคำขอ -----" }
-        for _, e in ipairs(list) do
-            table.insert(lines, "  " .. e.n .. "x  " .. e.name)
+        task.wait(0.25)
+    end
+end)
+
+-- อัปทุกตัวอัตโนมัติ (ทำงานระหว่างมาโครเล่น)
+task.spawn(function()
+    local idx = 0
+    -- โหมด "สุ่มตัว อัป 1 ครั้ง": สุ่มมา 1 ตัว รอจนอัปตัวนั้นได้ 1 ครั้ง แล้วสุ่มตัวต่อไป (สุ่มได้ตัวเดิมซ้ำได้)
+    local focus, maxed, lastCost, failsSinceUp, cashAtLastUp, lastPicked, costOf = nil, {}, 0, 0, 0, nil, {}
+    while gui.Parent do
+        if Settings.AutoUpgrade and State.Playing and not State.WaitingPlace and not State.WaitingUpgrade and R.Upgrade then
+            local folder, p, mine = workspace:FindFirstChild("Towers"), myPrefix(), {}
+            if folder then
+                for _, m in ipairs(folder:GetChildren()) do
+                    if m:IsA("Model") and m.Name:sub(1, #p) == p then table.insert(mine, m) end
+                end
+            end
+            if #mine > 0 and Settings.AutoUpOrder == "Focus" then
+                -- เลือกตัวใหม่ถ้ายังไม่มี / ตัวเดิมถูกขายไปแล้ว
+                if not (focus and focus.Parent) then
+                    local pool = {}
+                    for _, m in ipairs(mine) do if not maxed[m] then table.insert(pool, m) end end
+                    focus = #pool > 0 and pool[math.random(1, #pool)] or nil
+                    lastCost, failsSinceUp, cashAtLastUp = (focus and costOf[focus]) or 0, 0, getCash()
+                    if focus then setStatus("อัปอัตโนมัติ: เลือก " .. unitNameOf(focus)) end
+                end
+                if focus then
+                    local before = getCash()
+                    pcall(function() R.Upgrade:InvokeServer(focus) end)
+                    task.wait(0.2)
+                    local spent = before - getCash()
+                    if spent > 0 then
+                        -- อัปได้ 1 ครั้งแล้ว → สุ่มตัวต่อไป
+                        costOf[focus] = spent
+                        lastCost, failsSinceUp, cashAtLastUp = spent, 0, getCash()
+                        lastPicked, focus = focus, nil
+                    else
+                        failsSinceUp += 1
+                        -- ถือว่าเต็มแล้ว: กดไม่ขึ้นหลายครั้ง ทั้งที่เงินมีมากกว่าราคาอัปครั้งก่อนเกิน 2 เท่า
+                        -- (ยังไม่เคยอัปได้เลย: เงินเพิ่มขึ้นมาก แต่กดไม่ขึ้นเกิน 30 ครั้ง)
+                        local cash = getCash()
+                        local looksMax = (lastCost > 0 and failsSinceUp >= 4 and cash >= lastCost * 2)
+                            or (lastCost == 0 and failsSinceUp >= 30 and cash > cashAtLastUp + 3000)
+                        if looksMax then
+                            maxed[focus] = true
+                            toast(unitNameOf(focus) .. " น่าจะอัปเต็มแล้ว • ข้ามตัวนี้", Theme.Accent2)
+                            lastPicked, focus = focus, nil
+                        end
+                    end
+                end
+            elseif #mine > 0 then
+                if Settings.AutoUpOrder == "Cycle" then
+                    idx = (idx % #mine) + 1
+                    pcall(function() R.Upgrade:InvokeServer(mine[idx]) end)
+                else
+                    -- ตัวไหนเงินพอก่อน: สลับลำดับแล้วลองกดอัปทีละตัว ตัวแรกที่อัปได้ (เงินลด) คือตัวที่เงินพอ
+                    for i = #mine, 2, -1 do
+                        local j = math.random(1, i)
+                        mine[i], mine[j] = mine[j], mine[i]
+                    end
+                    for _, t in ipairs(mine) do
+                        if not (Settings.AutoUpgrade and State.Playing) or State.WaitingPlace or State.WaitingUpgrade then break end
+                        local before = getCash()
+                        pcall(function() R.Upgrade:InvokeServer(t) end)
+                        task.wait(0.15)
+                        if getCash() < before then break end
+                    end
+                end
+            end
+            task.wait(0.4)
+        else
+            if not State.Playing then focus, maxed, lastPicked, costOf = nil, {}, nil, {} end -- มาโครจบ/หยุด: เริ่มนับใหม่รอบหน้า
+            task.wait(0.5)
         end
-        log(table.concat(lines, "\n"))
+    end
+end)
+
+-- ปฏิเสธเทรด
+task.spawn(function()
+    while gui.Parent do
+        if Settings.AutoDeclineTrade then
+            local card_ = guiPath("TradePrompt", "Card")
+            if card_ and card_.Visible then
+                local dec = card_:FindFirstChild("Decline")
+                if dec and clickButton(dec) then toast("ปฏิเสธเทรดให้แล้ว", Theme.Sub) end
+                task.wait(1)
+            end
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- รับรางวัลเวลาเล่นอัตโนมัติ
+task.spawn(function()
+    while gui.Parent do
+        task.wait(8)
+        if inLobby() then
+            if Settings.AutoClaimPlaytime then claimPlaytime(true) end
+            if Settings.AutoClaimPass then claimPass(true) end
+        end
+        task.wait(292)
+    end
+end)
+
+----------------------------------------------------------------------
+-- ย่อ / ปิด / ลาก / ปุ่มลัด
+----------------------------------------------------------------------
+local minimized = false
+minBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    tween(main, 0.25, { Size = minimized and UDim2.new(0, WIN_W, 0, 46) or UDim2.new(0, WIN_W, 0, WIN_H) })
+    minBtn.Text = minimized and "+" or "–"
+end)
+closeBtn.MouseButton1Click:Connect(function()
+    State.Playing, State.Recording, autoCountdown = false, false, false
+    if afkConn then afkConn:Disconnect() end
+    if typeof(setfpscap) == "function" and Settings.FpsCap then setfpscap(0) end
+    tween(main, 0.2, { Size = UDim2.new(0, WIN_W, 0, 0) })
+    task.wait(0.22); gui:Destroy()
+end)
+do
+    local dragging, dragStart, startPos
+    header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, input.Position, main.Position
+            input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then dragging = false end end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+end
+UserInputService.InputBegan:Connect(function(input, gp)
+    if not gp and input.KeyCode == Enum.KeyCode.RightControl and gui.Parent then main.Visible = not main.Visible end
+end)
+
+----------------------------------------------------------------------
+-- เริ่มต้น
+----------------------------------------------------------------------
+selectTab("Main")
+if Settings.LastMacro ~= "" then loadMacro(Settings.LastMacro) end
+refreshMacroSelect(); refreshSteps(); refreshConfig(); refreshPlaylist(); renderQueueBtn(); setPill()
+main.Size = UDim2.new(0, WIN_W, 0, 0)
+tween(main, 0.35, { Size = UDim2.new(0, WIN_W, 0, WIN_H) })
+toast("Macro Studio v3 พร้อมใช้งาน", Theme.Accent)
+
+task.spawn(function()
+    -- รอให้รู้ว่าอยู่ Lobby หรือแมตช์
+    local ls = player:WaitForChild("leaderstats", 20)
+    if not ls then return end
+    task.wait(2)
+    if Settings.PlayEnabled then
+        startQueueHere()
+    elseif inLobby() and Settings.ReplayPending and Settings.PendingMap ~= "" then
+        local id = Settings.PendingMap
+        Settings.ReplayPending = false; saveSettings()
+        for s = 5, 1, -1 do
+            if Settings.EndAction ~= "Replay" or not gui.Parent then return end
+            setStatus("เล่นอีกครั้ง: เปิดห้อง " .. mapLabel(id) .. " ใน " .. s .. " วิ")
+            task.wait(1)
+        end
+        if Settings.EndAction == "Replay" then openRoom(id) end
+    elseif inMatch() then
+        task.wait(1); voteDifficulty(); applySpeed()
+        -- ด่านนี้มีมาโครที่เลือกไว้ในหน้า Config → โหลดแล้วเล่นเองเลย
+        local cfgMacro = Settings.PendingMap ~= "" and mapCfg(Settings.PendingMap).Macro or ""
+        local useCfg = cfgMacro ~= "" and loadMacro(cfgMacro)
+        if useCfg then refreshMacroSelect(); refreshSteps() end
+        if (useCfg or Settings.AutoPlay or (Settings.ReplayActive and Settings.EndAction == "Replay")) and #State.Macro > 0 then
+            autoCountdown = true
+            for s = 5, 1, -1 do
+                if not autoCountdown or not gui.Parent then return end
+                setStatus("จะเล่น " .. State.Name .. " ใน " .. s .. " วิ")
+                playBtn.Text = "✕  ยกเลิก (" .. s .. ")"
+                task.wait(1)
+            end
+            if autoCountdown then autoCountdown = false; startPlaying() end
+        end
+    elseif inLobby() and Settings.AutoJoin then
+        for s = 5, 1, -1 do
+            if not Settings.AutoJoin or not gui.Parent then return end
+            setStatus("จะเปิดห้อง " .. mapLabel(Settings.LobbyMap) .. " ใน " .. s .. " วิ")
+            task.wait(1)
+        end
+        if Settings.AutoJoin then openRoom() end
     end
 end)
