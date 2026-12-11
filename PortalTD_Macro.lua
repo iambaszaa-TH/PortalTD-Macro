@@ -72,6 +72,7 @@ local Settings = {
     PendingMap = "", PendingDone = false, ReturnDelay = 15, Rounds = 0,
     EndAction = "Lobby", ReplayPending = false, ReplayActive = false, -- จบแมตช์: Lobby / Replay / None
     -- Misc
+    UiScale = 0, -- ขนาดหน้าต่าง (0 = อัตโนมัติ)
     AntiAfk = true, FpsCap = false, AutoClaimPlaytime = false, AutoClaimPass = false, AutoDeclineTrade = false,
     -- Webhook
     Webhook = "", NotifyMatch = true, NotifyQueue = true,
@@ -267,7 +268,7 @@ local gui = new("ScreenGui", { Name = "PortalTD_MacroStudio", ResetOnSpawn = fal
 local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 local WIN_W, WIN_H = (isMobile and 470 or 540), (isMobile and 310 or 370)
 
-local main = new("Frame", { Size = UDim2.new(0, WIN_W, 0, WIN_H), Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2),
+local main = new("Frame", { Size = UDim2.new(0, WIN_W, 0, WIN_H), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.5, -WIN_H / 2),
     BackgroundColor3 = Theme.Bg, ClipsDescendants = true, Parent = gui }, { corner(12), stroke() })
 
 -- หัวหน้าต่าง
@@ -406,19 +407,33 @@ local function cycler(parent, order, prefix, getOptions, getValue, setValue, fmt
     render()
     return { Button = b, Render = render }
 end
-local function stepper(parent, order, txt, getValue, setValue, minV, maxV)
+local function stepper(parent, order, txt, getValue, setValue, minV, maxV, step)
     local r = hrow(parent, order, 30)
     new("TextLabel", { Size = UDim2.new(1, -116, 1, 0), BackgroundTransparency = 1, Text = txt, Font = Enum.Font.Gotham, TextSize = 11,
         TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1, Parent = r })
     local minus = new("TextButton", { Size = UDim2.new(0, 30, 1, 0), BackgroundColor3 = Theme.Field, Text = "−", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = Theme.Text, LayoutOrder = 2, Parent = r }, { corner(7) })
     local val = new("TextLabel", { Size = UDim2.new(0, 40, 1, 0), BackgroundColor3 = Theme.Field, Text = tostring(getValue()), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Text, LayoutOrder = 3, Parent = r }, { corner(7) })
     local plus = new("TextButton", { Size = UDim2.new(0, 30, 1, 0), BackgroundColor3 = Theme.Field, Text = "+", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = Theme.Text, LayoutOrder = 4, Parent = r }, { corner(7) })
-    local function set(v) v = math.clamp(v, minV, maxV); setValue(v); val.Text = tostring(v) end
-    minus.MouseButton1Click:Connect(function() set(getValue() - 1) end)
-    plus.MouseButton1Click:Connect(function() set(getValue() + 1) end)
+    local function set(v) v = math.clamp(v, minV, maxV); setValue(v); val.Text = tostring(getValue()) end
+    minus.MouseButton1Click:Connect(function() set(getValue() - (step or 1)) end)
+    plus.MouseButton1Click:Connect(function() set(getValue() + (step or 1)) end)
 end
 
 -- แจ้งเตือนมุมขวาล่าง
+-- ขยายหน้าต่าง: อัตโนมัติ = ใหญ่ที่สุดที่ยังพอดีจอ (มือถือ) / 1.0 (คอม)
+local uiScale = new("UIScale", { Parent = main })
+local function autoScale()
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local fit = math.min((vp.X - 20) / WIN_W, (vp.Y - 20) / WIN_H)
+    return math.clamp(isMobile and math.min(fit, 1.6) or 1, 0.6, 2)
+end
+local function applyScale()
+    uiScale.Scale = (Settings.UiScale and Settings.UiScale > 0) and Settings.UiScale or autoScale()
+end
+applyScale()
+main.Position = UDim2.new(0.5, 0, 0.5, -WIN_H * uiScale.Scale / 2) -- จัดกลางจอตามขนาดที่ขยายแล้ว
+
 local toastHolder = new("Frame", { Size = UDim2.new(0, 250, 1, -20), Position = UDim2.new(1, -260, 0, 10), BackgroundTransparency = 1, Parent = gui },
     { new("UIListLayout", { Padding = UDim.new(0, 6), VerticalAlignment = Enum.VerticalAlignment.Bottom, SortOrder = Enum.SortOrder.LayoutOrder }) })
 local function toast(msg, color)
@@ -656,6 +671,22 @@ end
 local function addStep(step)
     step.Time = os.clock() - State.RecordStart
     table.insert(State.Macro, step)
+    if State.Name ~= "" then saveMacro() end -- เซฟทุกขั้น กันข้อมูลหายถ้าเกมเด้งออก
+end
+
+local function stopRecording(reason)
+    if not State.Recording then return end
+    State.Recording = false
+    recordBtn.Text = "●  เริ่มบันทึก"
+    if saveMacro() then
+        Settings.LastMacro = State.Name; saveSettings()
+        toast((reason and (reason .. " • ") or "") .. "เซฟ " .. State.Name .. " (" .. #State.Macro .. " ขั้น)", Theme.Green)
+        setStatus("บันทึกเสร็จ: " .. State.Name .. (reason and (" (" .. reason .. ")") or ""))
+        if reason and Settings.NotifyMatch then sendWebhook("บันทึกมาโครเสร็จ 💾", "**" .. State.Name .. "** • " .. #State.Macro .. " ขั้น • " .. reason, 4646020) end
+    else
+        toast("บันทึกแล้วแต่เซฟไฟล์ไม่ได้", Theme.Yellow)
+    end
+    refreshMacroSelect(); refreshSteps(); refreshConfig(); setPill()
 end
 
 recordBtn = button(recCard, "●  เริ่มบันทึก", Theme.Red, 2, function()
@@ -670,19 +701,70 @@ recordBtn = button(recCard, "●  เริ่มบันทึก", Theme.Red,
         setStatus("กำลังบันทึก " .. n .. " • เล่นตามปกติได้เลย")
         toast("เริ่มบันทึก " .. n, Theme.Red)
     else
-        State.Recording = false
-        recordBtn.Text = "●  เริ่มบันทึก"
-        if saveMacro() then
-            Settings.LastMacro = State.Name; saveSettings()
-            toast("เซฟ " .. State.Name .. " (" .. #State.Macro .. " ขั้น)", Theme.Green)
-            setStatus("บันทึกเสร็จ: " .. State.Name)
-        else
-            toast("บันทึกแล้วแต่เซฟไฟล์ไม่ได้", Theme.Yellow)
-        end
-        refreshMacroSelect(); refreshSteps(); refreshConfig()
+        stopRecording(nil)
+        return
     end
     setPill()
 end)
+
+-- จบบันทึกเองเมื่อแมตช์จบ (ชนะ/แพ้) : ดู 3 อย่าง
+-- 1) ข้อความ Victory / Defeat / Game Over ขึ้นบนจอ (ไม่นับข้อความในหน้าเควส)
+local END_WORDS = { "victory", "defeat", "game over", "you win", "you lose", "you won", "you lost", "mission complete" }
+local function isEndText(lbl)
+    if not (lbl:IsA("TextLabel") or lbl:IsA("TextButton")) then return false end
+    local full = lbl:GetFullName()
+    if full:find("Quest") or full:find("MacroStudio") then return false end
+    local t = (lbl.Text or ""):lower()
+    if #t > 40 then return false end
+    for _, w in ipairs(END_WORDS) do if t:find(w, 1, true) then return true end end
+    return false
+end
+local function visibleOnScreen(o)
+    local cur = o
+    while cur and cur:IsA("GuiObject") do
+        if not cur.Visible then return false end
+        cur = cur.Parent
+    end
+    return not (cur and cur:IsA("ScreenGui") and not cur.Enabled)
+end
+task.spawn(function()
+    local pg = player:WaitForChild("PlayerGui", 10)
+    if not pg then return end
+    pg.DescendantAdded:Connect(function(d)
+        if State.Recording then
+            task.wait(0.3)
+            if State.Recording and isEndText(d) and visibleOnScreen(d) then stopRecording("แมตช์จบ (" .. d.Text .. ")") end
+        end
+    end)
+    while gui.Parent do
+        task.wait(1)
+        if State.Recording then
+            for _, d in ipairs(pg:GetDescendants()) do
+                if isEndText(d) and visibleOnScreen(d) then stopRecording("แมตช์จบ (" .. d.Text .. ")"); break end
+            end
+        end
+    end
+end)
+-- 2) ยูนิตของเราหายหมด (เกมเคลียร์ด่าน) นานเกิน 3 วิ
+task.spawn(function()
+    local hadTowers, emptySince = false, nil
+    while gui.Parent do
+        task.wait(0.5)
+        if State.Recording then
+            local folder, p, n = workspace:FindFirstChild("Towers"), myPrefix(), 0
+            if folder then for _, m in ipairs(folder:GetChildren()) do if m.Name:sub(1, #p) == p then n += 1 end end end
+            if n > 0 then hadTowers, emptySince = true, nil
+            elseif hadTowers then
+                emptySince = emptySince or os.clock()
+                if os.clock() - emptySince > 3 then stopRecording("ยูนิตถูกเคลียร์ (แมตช์จบ)"); hadTowers = false end
+            end
+        else
+            hadTowers, emptySince = false, nil
+        end
+    end
+end)
+-- 3) กำลังย้ายเซิร์ฟ (กลับ Lobby)
+player.OnTeleport:Connect(function() if State.Recording then stopRecording("ย้ายเซิร์ฟ") end end)
 
 local function onCall(remote, args)
     local cashBefore = getCash()
@@ -1142,6 +1224,10 @@ end)
 label(rewardCard, "เกมพาส (Game Pass) ต้องซื้อด้วย Robux เท่านั้น สคริปต์รับให้ไม่ได้", 10, Theme.Sub, false, 4)
 
 local utilCard = card(pMisc, 2, "ทั่วไป")
+stepper(utilCard, 0, "ขนาดหน้าต่าง % (0 = อัตโนมัติ)", function() return math.floor((Settings.UiScale or 0) * 100 + 0.5) end, function(v)
+    if v > 0 and v < 60 then v = 60 end
+    Settings.UiScale = v / 100; saveSettings(); applyScale()
+end, 0, 200, 10)
 local afkConn
 local function applyAfk(on)
     if afkConn then afkConn:Disconnect(); afkConn = nil end
