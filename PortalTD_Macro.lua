@@ -826,8 +826,7 @@ segmented(diffCard, 1, DIFFS, DIFF_TH, function() return Settings.Difficulty end
     Settings.Difficulty = v; saveSettings()
     if v ~= "" and inMatch() and R.Difficulty then pcall(function() R.Difficulty:FireServer(v) end); toast("โหวต " .. v .. " แล้ว", Theme.Accent2) end
 end, Theme.Accent2)
-stepper(diffCard, 2, "หน้าโหวตขึ้นแล้ว รอกี่วิค่อยเลือก (0-15)", function() return Settings.DiffDelay end, function(v) Settings.DiffDelay = v; saveSettings() end, 0, 15)
-label(diffCard, "เลือกให้เองทุกแมตช์ ไม่ต้องมีมาโคร • กดการ์ดในหน้าโหวตให้ และกดซ้ำจนหน้าโหวตหายไป", 10, Theme.Sub, false, 3)
+label(diffCard, "เลือกให้เองทุกแมตช์ • หาด่าน/มาโคร Config เจอก่อน แล้วเลือกหลังจากนั้น 5 วิ (ให้มาโครพร้อมวาง) • กดซ้ำจนหน้าโหวตหายไป", 10, Theme.Sub, false, 2)
 
 local endCard = card(pMain, 4, "เมื่อเล่นจบ", "หลังมาโครเล่นครบทุกขั้น • ถ้าคิว Play ทำงานอยู่ คิวจะเป็นคนเลือกด่านต่อไปแทน")
 segmented(endCard, 1, { "Lobby", "Replay", "None" }, { Lobby = "⌂ กลับ Lobby", Replay = "↻ เล่นอีกครั้ง", None = "ไม่ทำอะไร" },
@@ -839,12 +838,12 @@ segmented(endCard, 1, { "Lobby", "Replay", "None" }, { Lobby = "⌂ กลับ
 stepper(endCard, 2, "รอก่อนทำต่อ (วินาที)", function() return Settings.ReturnDelay end, function(v) Settings.ReturnDelay = v; saveSettings() end, 1, 15)
 label(endCard, "เล่นอีกครั้ง = หาปุ่ม Replay / Play Again บนจอแล้วกดให้ ถ้าไม่เจอปุ่ม จะกลับ Lobby แล้วเปิดด่านเดิมแทน", 10, Theme.Sub, false, 3)
 
-local speedCard = card(pMain, 5, "ความเร็วเกม", "ตั้งให้เองเมื่อเข้าแมตช์ และใช้แทนความเร็วที่บันทึกในมาโคร • \"เลือกเอง\" = สคริปต์ไม่ปรับ")
+local speedCard = card(pMain, 5, "ความเร็วเกม", "ตั้งให้เองหลังมาโครวางตัวแล้ว (วางให้ครบก่อน = หลังวางครบ) • ไม่มีมาโคร = หลังเลือกความยาก • \"เลือกเอง\" = สคริปต์ไม่ปรับ")
 segmented(speedCard, 1, { 0, 1, 1.5, 2 }, { [0] = "เลือกเอง", [1] = "1x", [1.5] = "1.5x", [2] = "2x" }, function() return Settings.GameSpeed end, function(v)
     Settings.GameSpeed = v; saveSettings()
     if v > 0 and inMatch() and R.Speed then pcall(function() R.Speed:FireServer(v) end); toast("ความเร็ว " .. v .. "x", Theme.Accent) end
 end)
-stepper(speedCard, 2, "หลังเลือกความยาก รอกี่วิค่อยตั้งความเร็ว (0-15)", function() return Settings.SpeedDelay end, function(v) Settings.SpeedDelay = v; saveSettings() end, 0, 15)
+stepper(speedCard, 2, "หลังวางตัว รอกี่วิค่อยตั้งความเร็ว (0-15)", function() return Settings.SpeedDelay end, function(v) Settings.SpeedDelay = v; saveSettings() end, 0, 15)
 
 end
 ----------------------------------------------------------------------
@@ -1342,7 +1341,7 @@ local function doStep(step)
     elseif step.Action == "Skip" and R.Skip then
         R.Skip:FireServer(true)
     elseif step.Action == "Speed" and R.Speed then
-        R.Speed:FireServer(Settings.GameSpeed > 0 and Settings.GameSpeed or step.Value)
+        if State.SpeedDone or Settings.GameSpeed == 0 then R.Speed:FireServer(Settings.GameSpeed > 0 and Settings.GameSpeed or step.Value) end
     elseif step.Action == "Difficulty" and R.Difficulty then
         local d = currentDifficulty()
         R.Difficulty:FireServer(d ~= "" and d or step.Value)
@@ -1375,12 +1374,23 @@ local function startPlaying()
     closeDropdown()
     State.Playing, State.StepIndex, State.PlayStart = true, 0, os.clock()
     placedByMacro, placedAt = {}, {}
-    voteDifficulty(); applySpeed()
+    voteDifficulty() -- ความเร็วเกมตั้งทีหลัง: หลังวางตัวแล้ว
+    State.SpeedDone = false
     playBtn.Text = "■  หยุดเล่น"
     tween(playBtn, 0.2, { BackgroundColor3 = Theme.Red })
     setPill()
     toast("เริ่มเล่น " .. State.Name .. " (" .. MODE_TH[Settings.Mode] .. ")", Theme.Green)
     task.spawn(function()
+        -- ความเร็วเกม: ตั้งหลังวางตัวแล้ว (วางให้ครบก่อน = หลังวางครบ • ปกติ = หลังวางตัวแรก)
+        local function speedLater()
+            if State.SpeedDone or Settings.GameSpeed == 0 then return end
+            State.SpeedDone = true
+            task.delay(Settings.SpeedDelay, function()
+                if not State.Playing then return end
+                applySpeed(); task.wait(3); applySpeed() -- ส่งซ้ำเผื่อครั้งแรกเกมไม่รับ
+                toast("ตั้งความเร็ว " .. Settings.GameSpeed .. "x (หลังวางตัว)", Theme.Accent)
+            end)
+        end
         -- ระหว่างหน้าโหวตความยากยังเปิดอยู่ เกมยังไม่รับการวาง → รอให้ปิดก่อน (สูงสุด 30 วิ) แล้ววางทันที ไม่รอเวฟ
         do
             local t0 = os.clock()
@@ -1418,6 +1428,7 @@ local function startPlaying()
                 task.wait(0.1)
             end
         end
+        if Settings.PlaceFirst then speedLater() end
         -- ช่วงที่ 2: ขั้นที่เหลือตามเวลาที่อัดไว้
         for i, step in ipairs(State.Macro) do
             if not State.Playing then return end
@@ -1434,8 +1445,10 @@ local function startPlaying()
             refreshSteps()
             local okS, e = pcall(doStep, step)
             if not okS then warn("[Macro] ขั้น " .. i .. " error:", e); State.WaitingPlace, State.WaitingUpgrade = false, false end
+            if step.Action == "Place" then speedLater() end
             task.wait(0.15)
         end
+        speedLater() -- มาโครไม่มีขั้นวางเลย: ตั้งความเร็วตอนนี้
         -- ขั้นในมาโครครบแล้วแต่แมตช์ยังไม่จบ: ยังไม่ถือว่าจบ (อัปอัตโนมัติทำต่อจนตันทุกตัว) รอหน้าสรุปผลขึ้นก่อน
         State.WaitingPlace, State.WaitingUpgrade = false, false
         while State.Playing and inMatch() do
@@ -1649,7 +1662,7 @@ local function replayInPlace()
             if n == 0 and inMatch() and os.clock() - t0 > 3 and not (State.ResultsOpen()) then
                 task.wait(2)
                 setStatus("เกมเริ่มใหม่แล้ว • เล่นมาโครอีกครั้ง")
-                voteDifficulty(); applySpeed()
+                voteDifficulty()
                 if not State.Playing and not autoCountdown then startPlaying() end
                 return
             end
@@ -1806,7 +1819,7 @@ startQueueHere = function()
         end
         refreshMacroSelect(); refreshSteps()
         task.spawn(function()
-            task.wait(1); voteDifficulty(); applySpeed()
+            task.wait(1); voteDifficulty()
             autoCountdown = true
             for s = 5, 1, -1 do
                 if not autoCountdown or not gui.Parent then return end
@@ -1950,42 +1963,102 @@ task.spawn(function()
         if type(v) == "table" then for _, x in pairs(v) do if type(x) == "string" and x:lower():find("max") then return true end end end
         return false
     end
-    local function levelSaysMax(m)
+    local function nm(x) return tostring(x):lower():gsub("[^%w]", "") end
+    -- เลเวลของตัว จากข้อมูลในโมเดล (attribute / ค่า ที่ชื่อเกี่ยวกับ level/upgrade/tier)
+    local function towerLevel(m)
         local lv, mx
-        for _, n in ipairs({ "Level", "Upgrade", "UpgradeLevel", "Tier" }) do
-            lv = lv or m:GetAttribute(n)
-            local o = m:FindFirstChild(n)
-            if lv == nil and o and o:IsA("ValueBase") then lv = o.Value end
+        local function take(n, v)
+            n = n:lower()
+            if type(v) == "string" then
+                local a, b = v:match("(%d+)%s*/%s*(%d+)")
+                if a and (n:find("level") or n:find("upgrade") or n:find("tier")) then lv, mx = tonumber(a), tonumber(b) end
+                return
+            end
+            if type(v) ~= "number" then return end
+            if n:find("max") and (n:find("level") or n:find("upgrade") or n:find("tier") or n:find("lvl")) then mx = v
+            elseif n == "level" or n == "lvl" or n == "upgrade" or n == "upgrades" or n == "tier" or n == "upgradelevel" or n == "currentlevel" or n == "currentupgrade" then lv = v end
         end
-        for _, n in ipairs({ "MaxLevel", "MaxUpgrade", "MaxUpgrades", "MaxTier" }) do
-            mx = mx or m:GetAttribute(n)
-            local o = m:FindFirstChild(n)
-            if mx == nil and o and o:IsA("ValueBase") then mx = o.Value end
-        end
-        return type(lv) == "number" and type(mx) == "number" and lv >= mx
+        pcall(function()
+            for n, v in pairs(m:GetAttributes()) do take(n, v) end
+            for _, o in ipairs(m:GetChildren()) do
+                if o:IsA("ValueBase") then take(o.Name, o.Value)
+                elseif o:IsA("Folder") or o:IsA("Configuration") then
+                    for n, v in pairs(o:GetAttributes()) do take(n, v) end
+                    for _, o2 in ipairs(o:GetChildren()) do if o2:IsA("ValueBase") then take(o2.Name, o2.Value) end end
+                end
+            end
+        end)
+        return lv, mx
     end
-    local function tryUp(m)
+    -- หน้าต่าง UNITS ของเกม: การ์ดมีชื่อตัว + "LVL 4/5" / "MAX" → นับว่าตัวชื่อนี้ยังไม่เต็มกี่ใบ
+    local function guiLevels()
+        local res = {}
+        local pg = player:FindFirstChild("PlayerGui")
+        if not pg then return res end
+        for _, l in ipairs(pg:GetDescendants()) do
+            if l:IsA("TextLabel") and not l:IsDescendantOf(gui) then
+                local a, b = l.Text:upper():match("LVL%s*(%d+)%s*/%s*(%d+)")
+                if a then
+                    local card_ = l.Parent
+                    for _ = 1, 3 do
+                        if not card_ then break end
+                        local nameTxt
+                        for _, d in ipairs(card_:GetDescendants()) do
+                            if d:IsA("TextLabel") and d ~= l and #d.Text > 2 and not d.Text:upper():find("LVL") and not d.Text:find("%d") then nameTxt = d.Text; break end
+                        end
+                        if nameTxt then
+                            local k = nm(nameTxt)
+                            res[k] = res[k] or { notMax = 0, total = 0 }
+                            res[k].total += 1
+                            if tonumber(a) < tonumber(b) then res[k].notMax += 1 end
+                            break
+                        end
+                        card_ = card_.Parent
+                    end
+                end
+            end
+        end
+        return res
+    end
+    local function tryUp(m, gl)
         local before = getCash()
+        local lv0 = towerLevel(m)
         local ok, a, b = pcall(function() return R.Upgrade:InvokeServer(m) end)
-        task.wait(0.15)
-        local spent = before - getCash()
-        if spent > 0 then
-            lastCost[m], fails[m], maxed[m] = spent, 0, nil
+        if ok and (textSaysMax(a) or textSaysMax(b)) then
+            maxed[m] = os.clock(); toast(unitNameOf(m) .. " อัปเต็มแล้ว (เกมแจ้ง) • ไปตัวอื่น", Theme.Accent2); return false
+        end
+        -- รอดูผลนานขึ้น (เงินในเกมอัปเดตช้า): สำเร็จ = เงินลด หรือ เลเวลขึ้น หรือ เกมตอบ true
+        local success = ok and a == true
+        if not success and not (ok and a == false) then
+            for _ = 1, 10 do
+                task.wait(0.1)
+                local lv1 = towerLevel(m)
+                if getCash() < before or (lv0 and lv1 and lv1 > lv0) then success = true; break end
+            end
+        end
+        if success then
+            local spent = before - getCash()
+            if spent > 0 then lastCost[m] = spent end
+            fails[m], maxed[m] = 0, nil
             return true
         end
         fails[m] = (fails[m] or 0) + 1
+        local lv, mx = towerLevel(m)
+        local g = gl[nm(unitNameOf(m))]
         local cash = getCash()
-        -- ถือว่าเต็ม: เกมตอบว่า max / ค่าเลเวลถึงสูงสุด / กดไม่ขึ้นหลายครั้งทั้งที่เงินเกินราคาครั้งก่อน 4 เท่า (หรือเกิน 50,000 ถ้ายังไม่เคยอัปได้)
-        if (ok and (textSaysMax(a) or textSaysMax(b))) or levelSaysMax(m)
-            or (lastCost[m] and fails[m] >= 3 and cash >= lastCost[m] * 4)
-            or (not lastCost[m] and fails[m] >= 5 and cash >= 50000) then
-            maxed[m] = os.clock()
-            toast(unitNameOf(m) .. " อัปเต็มแล้ว • ไปตัวอื่น", Theme.Accent2)
+        if lv and mx then
+            if lv >= mx then maxed[m] = os.clock(); toast(unitNameOf(m) .. " อัปเต็มแล้ว (" .. lv .. "/" .. mx .. ") • ไปตัวอื่น", Theme.Accent2) end
+        elseif g and g.notMax == 0 and g.total > 0 then
+            maxed[m] = os.clock(); toast(unitNameOf(m) .. " อัปเต็มแล้ว (MAX ในหน้า UNITS) • ไปตัวอื่น", Theme.Accent2)
+        elseif not (g and g.notMax > 0) and fails[m] >= 8 and ((lastCost[m] and cash >= lastCost[m] * 4) or (not lastCost[m] and cash >= 80000)) then
+            -- ไม่มีข้อมูลเลเวลเลย: เดาจากกดไม่ขึ้นหลายครั้งทั้งที่เงินเหลือมาก (ตรวจซ้ำทุก 30 วิ)
+            maxed[m] = os.clock(); toast(unitNameOf(m) .. " น่าจะเต็มแล้ว • จะลองใหม่ใน 30 วิ", Theme.Accent2)
         end
         return false
     end
     while gui.Parent do
-        local active = Settings.AutoUpgrade and State.Playing and inMatch() and R.Upgrade
+        -- ทำงานตลอดแมตช์ (ไม่ต้องรอมาโคร): มาโครจบ/หยุดแล้วก็ยังอัปต่อจนเต็มทุกตัว
+        local active = Settings.AutoUpgrade and inMatch() and R.Upgrade and not State.Recording and not State.ResultsOpen()
         if active and not State.WaitingPlace and not State.WaitingUpgrade then
             local okLoop, err = pcall(function()
                 local folder, p, mine, todo = workspace:FindFirstChild("Towers"), myPrefix(), {}, {}
@@ -1994,7 +2067,7 @@ task.spawn(function()
                         if m:IsA("Model") and m.Name:sub(1, #p) == p then
                             table.insert(mine, m)
                             -- ตัวที่จดว่าเต็ม: ลองซ้ำทุก 2 นาที เผื่อเดาผิด
-                            if not maxed[m] or os.clock() - maxed[m] > 120 then table.insert(todo, m) end
+                            if not maxed[m] or os.clock() - maxed[m] > 30 then table.insert(todo, m) end
                         end
                     end
                 end
@@ -2013,10 +2086,11 @@ task.spawn(function()
                 else
                     for i = #todo, 2, -1 do local j = math.random(1, i); todo[i], todo[j] = todo[j], todo[i] end -- สุ่มลำดับ
                 end
-                local ups = 0
+                if not State.GlAt or os.clock() - State.GlAt > 2 then State.Gl, State.GlAt = guiLevels(), os.clock() end -- สแกนหน้า UNITS ทุก 2 วิ
+                local ups, gl = 0, State.Gl
                 for _, m in ipairs(todo) do
-                    if not (Settings.AutoUpgrade and State.Playing) or State.WaitingPlace or State.WaitingUpgrade then break end
-                    if m.Parent and tryUp(m) then ups += 1 end
+                    if not Settings.AutoUpgrade or State.WaitingPlace or State.WaitingUpgrade then break end
+                    if m.Parent and tryUp(m, gl) then ups += 1 end
                 end
                 local left = 0
                 for _, m in ipairs(mine) do if not maxed[m] then left += 1 end end
@@ -2027,7 +2101,7 @@ task.spawn(function()
             if not okLoop then warn("[Macro] อัปอัตโนมัติ error:", err) end
             task.wait(0.3)
         else
-            if not State.Playing then maxed, lastCost, fails, allMaxedSaid = {}, {}, {}, false end -- จบแมตช์: เริ่มนับใหม่รอบหน้า
+            if not inMatch() or State.ResultsOpen() then maxed, lastCost, fails, allMaxedSaid = {}, {}, {}, false end -- จบแมตช์: เริ่มนับใหม่รอบหน้า
             task.wait(0.5)
         end
     end
@@ -2051,7 +2125,7 @@ task.spawn(function()
                     return
                 end
                 local from = math.max(seenAt, State.MapReadyAt or seenAt)
-                local left = Settings.DiffDelay - (os.clock() - from)
+                local left = 5 - (os.clock() - from) -- หาด่านเจอแล้ว 5 วิค่อยเลือก (มาโครโหลดและพร้อมวาง)
                 if left > 0 then setStatus("หน้าโหวตความยาก: จะเลือก " .. want .. " ใน " .. math.ceil(left) .. " วิ"); return end
                 if os.clock() - lastTry < 2 or tries >= 15 then return end
                 lastTry, tries = os.clock(), tries + 1
@@ -2088,7 +2162,7 @@ task.spawn(function()
                 if voted then
                     voted = false
                     toast("เลือกความยาก " .. want .. " แล้ว", Theme.Accent2)
-                    if Settings.GameSpeed > 0 then
+                    if Settings.GameSpeed > 0 and not State.Playing and not autoCountdown then -- มีมาโครเล่นอยู่ = มาโครตั้งเองหลังวางตัว
                         task.delay(Settings.SpeedDelay, function()
                             applySpeed(); task.wait(3); applySpeed() -- ส่งซ้ำอีกครั้งเผื่อครั้งแรกเกมยังไม่รับ
                             toast("ตั้งความเร็ว " .. Settings.GameSpeed .. "x", Theme.Accent)
@@ -2266,7 +2340,7 @@ State.AutoStart = function(waitLong)
         end
         -- คิวเปิดอยู่ → คิวเป็นคนเลือกมาโคร (ตามด่านที่ตรวจเจอจริงด้านบน)
         if Settings.PlayEnabled then State.AutoFor = mapModel; startQueueHere(); return end
-        voteDifficulty(); applySpeed()
+        voteDifficulty()
         -- เลือกมาโครที่จะเล่นเอง (ตรงด่านเท่านั้น):
         -- 1) ด่านนี้ตั้งมาโครในหน้า Config ไว้  2) เล่นอีกครั้งของด่านเดียวกัน  3) เปิด "เล่นมาโครล่าสุดเอง" ไว้
         local cfgMacro = Settings.PendingMap ~= "" and mapCfg(Settings.PendingMap).Macro or ""
