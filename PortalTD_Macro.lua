@@ -32,6 +32,8 @@ if not Remotes then
 end
 
 local LOBBY_PLACE = 104878134776671
+-- ลิงก์สคริปต์นี้บน GitHub (ใช้เปิดตัวเองต่อหลังย้ายเซิร์ฟ)
+local SCRIPT_URL = "https://raw.githubusercontent.com/iambaszaa-TH/PortalTD-Macro/refs/heads/main/PortalTD_Macro.lua"
 
 local R = {
     Place      = Remotes:FindFirstChild("PlaceTower"),
@@ -75,7 +77,8 @@ local Settings = {
     EndAction = "Lobby", ReplayPending = false, ReplayActive = false, -- จบแมตช์: Lobby / Replay / None
     -- Misc
     GameSpeed = 0, -- 0 = เลือกเอง / 1 / 1.5 / 2
-    UiScale = 0, -- ขนาดหน้าต่าง (0 = อัตโนมัติ)
+    UiScale = 0,
+    ReopenOnTeleport = true, -- ย้ายเซิร์ฟแล้วเปิดสคริปต์ต่อเอง (ไม่ต้องตั้ง Autoexecute) -- ขนาดหน้าต่าง (0 = อัตโนมัติ)
     AntiAfk = true, FpsCap = false, AutoClaimPlaytime = false, AutoClaimPass = false, AutoDeclineTrade = false,
     -- Webhook
     Webhook = "", NotifyMatch = true, NotifyQueue = true,
@@ -103,7 +106,7 @@ local State = { Recording = false, Playing = false, Macro = {}, Name = "", Recor
 
 local ACTION_TH = { Place = "วาง", Upgrade = "อัป", Sell = "ขาย", Skip = "ข้ามเวฟ", Speed = "ความเร็ว", Difficulty = "โหวตด่าน" }
 local MODE_TH = { Hybrid = "เวลา+เงิน", Time = "ตามเวลา", Money = "ตามเงิน" }
--- ยืนยันจากผลสแกน: "Easy", "Nightmare" | "Medium", "Hard", "Insane" ยังไม่ยืนยัน
+-- ยืนยันจากผลสแกนครบ 5 ระดับ: Easy (20 เวฟ), Medium (25), Hard (30), Insane (35), Nightmare (40)
 local DIFFS = { "", "Easy", "Medium", "Hard", "Insane", "Nightmare" }
 local DIFF_TH = { [""] = "เลือกเอง", Easy = "Easy", Medium = "Med", Hard = "Hard", Insane = "Insane", Nightmare = "Night" }
 
@@ -537,28 +540,47 @@ local function spotTaken(pos)
     for _, pl in ipairs(Players:GetPlayers()) do
         if pl ~= player then
             local r = pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
-            if r and (r.Position - pos).Magnitude < 7 then return true end
+            if r and Vector2.new(r.Position.X - pos.X, r.Position.Z - pos.Z).Magnitude < 5.5 then return true end
         end
     end
     return false
 end
+-- เครื่องเลือกด่าน 5 จุด = แท่นเหยียบ Workspace.Teleporters.Teleporter1-5.TeleportPart (จากผลสแกน)
+-- หาตำแหน่งจากแผนที่จริงทุกครั้ง ถ้าหาไม่เจอใช้ตำแหน่งที่สแกนไว้
+local KNOWN_PADS = {
+    Vector3.new(1164.5, -263.7, 440.5), Vector3.new(1178.0, -263.7, 443.7), Vector3.new(1191.8, -263.7, 444.2),
+    Vector3.new(1205.5, -263.7, 442.2), Vector3.new(1218.6, -263.7, 437.8),
+}
+local function consolePads()
+    local list = {}
+    local tps = workspace:FindFirstChild("Teleporters")
+    if tps then
+        for _, t in ipairs(tps:GetChildren()) do
+            local pad = t:FindFirstChild("TeleportPart")
+            if pad and pad:IsA("BasePart") then table.insert(list, pad.Position + Vector3.new(0, 3, 0)) end
+        end
+    end
+    if #list == 0 then
+        for _, v in ipairs(KNOWN_PADS) do table.insert(list, v + Vector3.new(0, 3, 0)) end
+    end
+    return list
+end
 local function nearConsole()
     local root = myRoot()
-    if not root or #Settings.ConsoleSpots == 0 then return true end -- ยังไม่รู้จุด: ส่งคำสั่งไปเลย
+    if not root then return true end
     local mc = guiPath("Frames", "MatchConsole")
     if mc and mc.Visible then return true end
-    for _, sp in ipairs(Settings.ConsoleSpots) do
-        if (root.Position - tableToV3(sp)).Magnitude < 8 then return true end
+    for _, pos in ipairs(consolePads()) do
+        if Vector2.new(root.Position.X - pos.X, root.Position.Z - pos.Z).Magnitude < 4.5 then return true end
     end
     return false
 end
--- เลือกจุดที่ว่าง (ไม่มีคนอื่นยืน) ที่ใกล้ที่สุด
+-- เลือกแท่นที่ว่าง (ไม่มีคนอื่นยืน) ที่ใกล้ที่สุด
 local function pickSpot()
     local root = myRoot()
     if not root then return nil end
     local best, bestD
-    for _, sp in ipairs(Settings.ConsoleSpots) do
-        local pos = tableToV3(sp)
+    for _, pos in ipairs(consolePads()) do
         if not spotTaken(pos) then
             local d = (root.Position - pos).Magnitude
             if not bestD or d < bestD then best, bestD = pos, d end
@@ -638,19 +660,11 @@ halfBtn(lbBtns, "🚪 เปิดห้อง", Theme.Green, 1, function() task
 halfBtn(lbBtns, "↩ ออกจากห้อง", Theme.CardHi, 2, function()
     if MatchRemote then pcall(function() MatchRemote:FireServer("Leave") end); toast("ออกจากห้องแล้ว", Theme.Yellow) end
 end)
-toggle(lobbyCard, "เปิดห้องเองเมื่ออยู่ใน Lobby", "ใช้ด่านที่เลือกด้านบน (ถ้าคิว Play ทำงานอยู่ จะใช้ด่านตามคิวแทน)", Settings.AutoJoin, 8, function(v) Settings.AutoJoin = v; saveSettings() end)
-local spotRow = hrow(lobbyCard, 9, 32)
-local spotLabel = new("TextLabel", { Size = UDim2.new(1, -96, 1, 0), BackgroundColor3 = Theme.Field, Text = "", Font = Enum.Font.GothamMedium, TextSize = 11,
-    TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1, Parent = spotRow },
-    { corner(8), new("UIPadding", { PaddingLeft = UDim.new(0, 10) }) })
-local function renderSpots() spotLabel.Text = "📍 รู้จักเครื่องเลือกด่าน " .. #Settings.ConsoleSpots .. "/5 จุด" end
-local clearSpotBtn = new("TextButton", { Size = UDim2.new(0, 90, 1, 0), BackgroundColor3 = Theme.CardHi, Text = "ล้างจุด", Font = Enum.Font.GothamBold,
-    TextSize = 11, TextColor3 = Theme.Text, LayoutOrder = 2, Parent = spotRow }, { corner(8) })
-clearSpotBtn.MouseButton1Click:Connect(function()
-    Settings.ConsoleSpots, Settings.ConsolePos = {}, {}; saveSettings(); renderSpots()
-    toast("ล้างจุดแล้ว • เดินไปเครื่องเลือกด่านอีกครั้งเพื่อจำใหม่", Theme.Yellow)
+toggle(lobbyCard, "🚪 เข้าห้องอัตโนมัติ", "อยู่ใน Lobby เมื่อไร เปิดห้องตามที่ตั้งไว้ให้เองทันที ไม่ต้องกดปุ่ม (คิว Play ทำงาน = ใช้ด่านตามคิว)", Settings.AutoJoin, 0, function(v)
+    Settings.AutoJoin = v; saveSettings()
+    toast(v and "เปิดเข้าห้องอัตโนมัติแล้ว" or "ปิดเข้าห้องอัตโนมัติแล้ว", v and Theme.Green or Theme.Sub)
 end)
-renderSpots()
+local function renderSpots() end -- (ซ่อนแล้ว: จำจุดเงียบๆ เบื้องหลัง)
 -- จำเอง: ทุกครั้งที่จอเลือกด่านของเกมเด้งขึ้น จำตำแหน่งที่ยืนอยู่
 task.spawn(function()
     local mc
@@ -661,7 +675,6 @@ task.spawn(function()
             local root = myRoot()
             if root and rememberSpot(root.Position) then
                 renderSpots()
-                toast("จำเครื่องเลือกด่านจุดที่ " .. #Settings.ConsoleSpots .. " แล้ว", Theme.Accent2)
             end
         end
     end)
@@ -669,7 +682,7 @@ end)
 toggle(lobbyCard, "⚡ วาร์ปไปแทนการเดิน", "เร็วกว่าเดิน แต่เสี่ยงโดนระบบกันโกงจับมากกว่า • ปิด = เดินไปเอง", Settings.WarpToConsole, 10, function(v)
     Settings.WarpToConsole = v; saveSettings()
 end)
-label(lobbyCard, "จำเครื่องเลือกด่านเองตอนจอเลือกด่านเด้งขึ้น (ครบ 5 จุด) • เปิดห้องแล้วจะพาไปจุดที่ว่างใกล้สุด จุดไหนมีคนยืนจะข้ามไป", 10, Theme.Sub, false, 11)
+label(lobbyCard, "เปิดห้องแล้วจะพาไปเครื่องเลือกด่านที่ว่างใกล้สุดให้เอง จุดไหนมีคนยืนจะข้ามไป", 10, Theme.Sub, false, 11)
 
 do -- (จำกัดตัวแปร local ไม่ให้เกิน 200 ตามข้อจำกัดของ Luau)
 local diffCard = card(pMain, 3, "ระดับความยาก", "โหวตให้เองเมื่อเข้าแมตช์ ใช้กับทุกด่าน • \"เลือกเอง\" = สคริปต์ไม่โหวต ให้ผู้เล่นกดเลือกในเกมเอง")
@@ -900,6 +913,16 @@ task.spawn(function()
         end
     end
 end)
+-- 1.5) หน้าจอสรุปผล HUD.Results ขึ้น (ยืนยันจากผลสแกนว่าขึ้นตอนจบเกม)
+task.spawn(function()
+    while gui.Parent do
+        task.wait(0.5)
+        local results = guiPath("HUD", "Results")
+        if results and results.Visible then
+            if State.Recording then stopRecording("แมตช์จบ (หน้าสรุปผลขึ้น)") end
+        end
+    end
+end)
 -- 2) ยูนิตของเราหายหมด (เกมเคลียร์ด่าน) นานเกิน 3 วิ
 task.spawn(function()
     local hadTowers, emptySince = false, nil
@@ -918,6 +941,20 @@ task.spawn(function()
         end
     end
 end)
+-- ย้ายเซิร์ฟ (Play Again / Lobby / คิว) → ฝากให้ Delta เปิดสคริปต์นี้ต่อในเซิร์ฟใหม่
+do
+    local qot = (typeof(queue_on_teleport) == "function" and queue_on_teleport)
+        or (typeof(queueonteleport) == "function" and queueonteleport)
+        or (syn and syn.queue_on_teleport)
+    local queued = false
+    player.OnTeleport:Connect(function(state)
+        if queued or not Settings.ReopenOnTeleport or not qot then return end
+        if state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress then
+            queued = true
+            pcall(qot, 'loadstring(game:HttpGet("' .. SCRIPT_URL .. '"))()')
+        end
+    end)
+end
 -- 3) กำลังย้ายเซิร์ฟ (กลับ Lobby)
 player.OnTeleport:Connect(function() if State.Recording then stopRecording("ย้ายเซิร์ฟ") end end)
 
@@ -1275,9 +1312,31 @@ end
 
 -- ปุ่ม Replay ของเกม: หาปุ่มที่มองเห็นอยู่และมีคำว่า replay / play again / retry / restart
 local REPLAY_WORDS = { "replay", "play again", "retry", "restart", "again", "เล่นอีก" }
+local resultsReported = false
 local function findReplayButton()
     local pg = player:FindFirstChild("PlayerGui")
     if not pg then return nil end
+    -- หน้าจอจบเกมของ Portal TD = PlayerGui.HUD.Results (จากผลสแกน) ดูในนี้ก่อน
+    local results = guiPath("HUD", "Results")
+    if results and results.Visible then
+        local found, names = nil, {}
+        for _, d in ipairs(results:GetDescendants()) do
+            if d:IsA("GuiButton") then
+                local t = d:IsA("TextButton") and d.Text or ""
+                if t == "" then local l = d:FindFirstChildWhichIsA("TextLabel", true); t = l and l.Text or "" end
+                table.insert(names, d.Name .. (t ~= "" and (" [" .. t .. "]") or ""))
+                local key = (t .. " " .. d.Name):lower()
+                for _, w in ipairs(REPLAY_WORDS) do
+                    if not found and key:find(w, 1, true) then found = d end
+                end
+            end
+        end
+        if not resultsReported and #names > 0 then
+            resultsReported = true
+            sendWebhook("ปุ่มในหน้าจอจบเกม (HUD.Results)", table.concat(names, "\n"), 7239935)
+        end
+        if found then return found end
+    end
     for _, d in ipairs(pg:GetDescendants()) do
         if d:IsA("GuiButton") and visibleOnScreen(d) and not d:GetFullName():find("Quest") then
             local t = d:IsA("TextButton") and d.Text or ""
@@ -1310,13 +1369,44 @@ local function replayInPlace()
 end
 
 -- เมื่อมาโครเล่นจบ (ใช้กับคิว)
+-- หน้าสรุปผล (จากผลสแกน): HUD.Results.Panel.Header.Title = "Victory"/"Defeat"
+-- ปุ่ม: HUD.Results.Panel.Buttons.Again ("Play Again") / .Lobby ("Lobby") • มีนับถอยหลังโหวตเล่นอีกครั้ง
+local function resultsButton(name) return guiPath("HUD", "Results", "Panel", "Buttons", name) end
+local function resultsSummary()
+    local panel = guiPath("HUD", "Results", "Panel")
+    if not panel then return nil end
+    local title = panel:FindFirstChild("Header") and panel.Header:FindFirstChild("Title")
+    local lines = { "**ผล:** " .. (title and title.Text or "?") }
+    local rows = panel:FindFirstChild("Body") and panel.Body:FindFirstChild("Rows")
+    if rows then
+        for _, l in ipairs(rows:GetDescendants()) do
+            if l:IsA("TextLabel") and l.Name == "Label" then
+                local amt = l:FindFirstChild("Amount")
+                if amt then table.insert(lines, "**" .. l.Text .. ":** " .. amt.Text) end
+            end
+        end
+    end
+    return table.concat(lines, "\n"), title and title.Text or ""
+end
+
 onMacroFinished = function(finished)
     local mapName = Settings.PendingMap ~= "" and mapLabel(Settings.PendingMap) or "-"
     if Settings.NotifyMatch then
-        sendWebhook(finished and "มาโครเล่นจบ ✅" or "มาโครหยุด ⏹",
-            string.format("**ด่าน:** %s\n**มาโคร:** %s\n**ขั้นที่ทำ:** %d/%d\n**เวลา:** %s\n**เงินตอนจบ:** $%s",
-                mapName, State.Name, State.StepIndex, #State.Macro, fmtTime(os.clock() - State.PlayStart), fmtMoney(getCash())),
-            finished and 4646020 or 15105570)
+        task.spawn(function()
+            -- รอหน้าสรุปผลขึ้น (สูงสุด 15 วิ) จะได้แนบผลแพ้ชนะ เวฟ เหรียญ ไปด้วย
+            local summary, titleText
+            for _ = 1, 30 do
+                local r = guiPath("HUD", "Results")
+                if r and r.Visible then task.wait(1); summary, titleText = resultsSummary(); break end
+                task.wait(0.5)
+            end
+            local won = titleText and titleText:lower():find("victory")
+            sendWebhook((won and "ชนะ 🏆 " or (titleText == "Defeat" and "แพ้ 💀 " or "")) .. (finished and "มาโครเล่นจบ" or "มาโครหยุด"),
+                string.format("**ด่าน:** %s\n**มาโคร:** %s\n**ขั้นที่ทำ:** %d/%d\n**เวลาเล่น:** %s",
+                    mapName, State.Name, State.StepIndex, #State.Macro, fmtTime(os.clock() - State.PlayStart))
+                    .. (summary and ("\n" .. summary) or ""),
+                won and 4646020 or 15105570)
+        end)
     end
     if not Settings.PlayEnabled and finished and Settings.EndAction ~= "None" then
         Settings.ReplayActive = Settings.EndAction == "Replay"
@@ -1331,7 +1421,8 @@ onMacroFinished = function(finished)
                 -- 1) หาปุ่ม Replay ของเกมแล้วกด (รอปุ่มขึ้นได้ถึง 20 วิ)
                 local deadline = os.clock() + 20
                 while os.clock() < deadline and gui.Parent do
-                    local b = findReplayButton()
+                    local b = resultsButton("Again")
+                    if not (b and visibleOnScreen(b)) then b = findReplayButton() end
                     if b and clickButton(b) then
                         toast("กดปุ่ม \"" .. (b:IsA("TextButton") and b.Text or b.Name) .. "\" ให้แล้ว", Theme.Green)
                         replayInPlace()
@@ -1345,7 +1436,15 @@ onMacroFinished = function(finished)
                 toast("ไม่เจอปุ่ม Replay • กลับ Lobby แล้วเปิดด่านเดิม", Theme.Yellow)
                 teleportLobby()
             elseif Settings.EndAction == "Lobby" then
-                teleportLobby()
+                -- กดปุ่ม Lobby ของเกมก่อน ไม่ได้ค่อยย้ายเซิร์ฟเอง
+                local b = resultsButton("Lobby")
+                if b and visibleOnScreen(b) and clickButton(b) then
+                    toast("กดปุ่ม Lobby ให้แล้ว", Theme.Green)
+                    task.wait(8)
+                    if inMatch() then teleportLobby() end
+                else
+                    teleportLobby()
+                end
             end
         end)
     end
@@ -1358,7 +1457,11 @@ onMacroFinished = function(finished)
                 setStatus("คิว: กลับ Lobby ใน " .. s .. " วิ")
                 task.wait(1)
             end
-            if Settings.PlayEnabled then teleportLobby() end
+            if Settings.PlayEnabled then
+                local b = resultsButton("Lobby")
+                if b and visibleOnScreen(b) and clickButton(b) then task.wait(8) end
+                if inMatch() then teleportLobby() end
+            end
         end)
     end
 end
@@ -1453,6 +1556,9 @@ local function applyAfk(on)
     if afkConn then afkConn:Disconnect(); afkConn = nil end
     if on then afkConn = player.Idled:Connect(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end) end
 end
+toggle(utilCard, "เปิดสคริปต์ต่อเองหลังย้ายเซิร์ฟ", "กด Play Again / Lobby แล้วหน้าโหลดขึ้น สคริปต์จะเปิดเองในเซิร์ฟใหม่ (ไม่ต้องตั้ง Autoexecute)", Settings.ReopenOnTeleport, 1, function(v)
+    Settings.ReopenOnTeleport = v; saveSettings()
+end)
 toggle(utilCard, "กัน AFK", "กันโดนเตะเมื่อไม่ขยับ 20 นาที", Settings.AntiAfk, 1, function(v) Settings.AntiAfk = v; applyAfk(v); saveSettings() end)
 applyAfk(Settings.AntiAfk)
 toggle(utilCard, "ปฏิเสธคำขอเทรดอัตโนมัติ", "กด DECLINE ให้เองเมื่อมีคนขอเทรด", Settings.AutoDeclineTrade, 2, function(v) Settings.AutoDeclineTrade = v; saveSettings() end)
@@ -1502,7 +1608,9 @@ end
 -- ตัวเลขสด
 task.spawn(function()
     while gui.Parent do
-        whereText.Text = inMatch() and ("🎮 ในแมตช์" .. (Settings.PendingMap ~= "" and (" • " .. mapLabel(Settings.PendingMap)) or ""))
+        local waveLbl = inMatch() and guiPath("HUD", "WaveCounter", "Label")
+        whereText.Text = inMatch() and ("🎮 ในแมตช์" .. (Settings.PendingMap ~= "" and (" • " .. mapLabel(Settings.PendingMap)) or "")
+                .. ((waveLbl and waveLbl.Text ~= "") and (" • " .. waveLbl.Text) or ""))
             or (inLobby() and "⌂ อยู่ใน Lobby" or "⏳ กำลังโหลด...")
         local c = inMatch() and getCash() or (leaderstat("Coins") and leaderstat("Coins").Value or 0)
         moneyVal.Text = (inMatch() and "$" or "🪙 ") .. fmtMoney(c)
@@ -1516,6 +1624,17 @@ task.spawn(function()
             timeVal.Text = "0:00"; stepVal.Text = tostring(#State.Macro)
         end
         task.wait(0.25)
+    end
+end)
+
+-- แมตช์จบระหว่างมาโครยังเล่นไม่ครบ (หน้าสรุปผล HUD.Results ขึ้น) → ถือว่าจบ แล้วทำต่อตาม "เมื่อเล่นจบ"
+task.spawn(function()
+    while gui.Parent do
+        task.wait(0.5)
+        local results = guiPath("HUD", "Results")
+        if results and results.Visible and State.Playing then
+            stopPlaying("แมตช์จบ (หน้าสรุปผลขึ้น) ✅", true)
+        end
     end
 end)
 
@@ -1681,6 +1800,17 @@ task.spawn(function()
         end
         if Settings.EndAction == "Replay" then openRoom(id) end
     elseif inMatch() then
+        -- รู้ด่านจากแผนที่จริง: ในแมตช์มีโมเดลชื่อด่านใน Workspace (เช่น Workspace.IsolatedDesert ที่มี PortalGun อยู่ข้างใน)
+        for _, c in ipairs(workspace:GetChildren()) do
+            if c:IsA("Model") and c:FindFirstChild("PortalGun") and c.Name ~= "CraftingStation" then
+                if Settings.PendingMap ~= c.Name then
+                    Settings.PendingMap = c.Name
+                    if not Settings.MapNames[c.Name] then Settings.MapNames[c.Name] = c.Name end
+                    saveSettings(); refreshConfig()
+                end
+                break
+            end
+        end
         task.wait(1); voteDifficulty(); applySpeed()
         -- ด่านนี้มีมาโครที่เลือกไว้ในหน้า Config → โหลดแล้วเล่นเองเลย
         local cfgMacro = Settings.PendingMap ~= "" and mapCfg(Settings.PendingMap).Macro or ""
@@ -1696,12 +1826,25 @@ task.spawn(function()
             end
             if autoCountdown then autoCountdown = false; startPlaying() end
         end
-    elseif inLobby() and Settings.AutoJoin then
-        for s = 5, 1, -1 do
-            if not Settings.AutoJoin or not gui.Parent then return end
-            setStatus("จะเปิดห้อง " .. mapLabel(Settings.LobbyMap) .. " ใน " .. s .. " วิ")
+    end
+end)
+
+-- เข้าห้องอัตโนมัติ: อยู่ Lobby + ยังไม่มีห้อง → เปิดห้องให้เอง (ไม่สำเร็จจะลองใหม่ทุก 15 วิ)
+task.spawn(function()
+    task.wait(6)
+    while gui.Parent do
+        local party = guiPath("HUD", "Party")
+        local inParty = party and party.Visible
+        if Settings.AutoJoin and not Settings.PlayEnabled and not Settings.ReplayPending and inLobby() and not inParty and not openRoomBusy then
+            for s = 3, 1, -1 do
+                if not Settings.AutoJoin or not gui.Parent then break end
+                setStatus("เข้าห้องอัตโนมัติ: เปิดห้อง " .. mapLabel(Settings.LobbyMap) .. " ใน " .. s .. " วิ")
+                task.wait(1)
+            end
+            if Settings.AutoJoin and inLobby() then openRoom() end
+            task.wait(15)
+        else
             task.wait(1)
         end
-        if Settings.AutoJoin then openRoom() end
     end
 end)
