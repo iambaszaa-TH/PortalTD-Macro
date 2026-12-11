@@ -843,7 +843,6 @@ segmented(speedCard, 1, { 0, 1, 1.5, 2 }, { [0] = "เลือกเอง", [1
     Settings.GameSpeed = v; saveSettings()
     if v > 0 and inMatch() and R.Speed then pcall(function() R.Speed:FireServer(v) end); toast("ความเร็ว " .. v .. "x", Theme.Accent) end
 end)
-stepper(speedCard, 2, "หลังวางตัว รอกี่วิค่อยตั้งความเร็ว (0-15)", function() return Settings.SpeedDelay end, function(v) Settings.SpeedDelay = v; saveSettings() end, 0, 15)
 
 end
 ----------------------------------------------------------------------
@@ -1385,7 +1384,7 @@ local function startPlaying()
         local function speedLater()
             if State.SpeedDone or Settings.GameSpeed == 0 then return end
             State.SpeedDone = true
-            task.delay(Settings.SpeedDelay, function()
+            task.delay(1, function()
                 if not State.Playing then return end
                 applySpeed(); task.wait(3); applySpeed() -- ส่งซ้ำเผื่อครั้งแรกเกมไม่รับ
                 toast("ตั้งความเร็ว " .. Settings.GameSpeed .. "x (หลังวางตัว)", Theme.Accent)
@@ -2163,7 +2162,7 @@ task.spawn(function()
                     voted = false
                     toast("เลือกความยาก " .. want .. " แล้ว", Theme.Accent2)
                     if Settings.GameSpeed > 0 and not State.Playing and not autoCountdown then -- มีมาโครเล่นอยู่ = มาโครตั้งเองหลังวางตัว
-                        task.delay(Settings.SpeedDelay, function()
+                        task.delay(1, function()
                             applySpeed(); task.wait(3); applySpeed() -- ส่งซ้ำอีกครั้งเผื่อครั้งแรกเกมยังไม่รับ
                             toast("ตั้งความเร็ว " .. Settings.GameSpeed .. "x", Theme.Accent)
                         end)
