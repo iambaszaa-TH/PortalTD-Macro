@@ -277,6 +277,7 @@ local main = new("Frame", { Size = UDim2.new(0, WIN_W, 0, WIN_H), AnchorPoint = 
 
 -- หัวหน้าต่าง
 local header = new("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = Theme.Side, BorderSizePixel = 0, Parent = main })
+do -- (จำกัดตัวแปร local ไม่ให้เกิน 200 ตามข้อจำกัดของ Luau)
 local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 2), Position = UDim2.new(0, 0, 1, -2), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), Parent = header })
 grad(bar)
 local logo = new("Frame", { Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(0, 10, 0.5, -16), BackgroundColor3 = Color3.new(1, 1, 1), Parent = header }, { corner(9) })
@@ -286,6 +287,7 @@ new("TextLabel", { Size = UDim2.new(0, 200, 0, 18), Position = UDim2.new(0, 48, 
     Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, Parent = header })
 local subTitle = new("TextLabel", { Size = UDim2.new(0, 220, 0, 14), Position = UDim2.new(0, 48, 0, 24), BackgroundTransparency = 1, Text = "Portal Tower Defense • v3",
     Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left, Parent = header })
+end
 local pill = new("TextLabel", { Size = UDim2.new(0, 96, 0, 22), Position = UDim2.new(1, -172, 0.5, -12), BackgroundColor3 = Theme.CardHi,
     Text = "● ว่าง", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = Theme.Sub, Parent = header }, { corner(11) })
 local function headerBtn(t, x, c)
@@ -669,6 +671,7 @@ toggle(lobbyCard, "⚡ วาร์ปไปแทนการเดิน", "�
 end)
 label(lobbyCard, "จำเครื่องเลือกด่านเองตอนจอเลือกด่านเด้งขึ้น (ครบ 5 จุด) • เปิดห้องแล้วจะพาไปจุดที่ว่างใกล้สุด จุดไหนมีคนยืนจะข้ามไป", 10, Theme.Sub, false, 11)
 
+do -- (จำกัดตัวแปร local ไม่ให้เกิน 200 ตามข้อจำกัดของ Luau)
 local diffCard = card(pMain, 3, "ระดับความยาก", "โหวตให้เองเมื่อเข้าแมตช์ ใช้กับทุกด่าน • \"เลือกเอง\" = สคริปต์ไม่โหวต ให้ผู้เล่นกดเลือกในเกมเอง")
 segmented(diffCard, 1, DIFFS, DIFF_TH, function() return Settings.Difficulty end, function(v)
     Settings.Difficulty = v; saveSettings()
@@ -691,6 +694,7 @@ segmented(speedCard, 1, { 0, 1, 1.5, 2 }, { [0] = "เลือกเอง", [1
     if v > 0 and inMatch() and R.Speed then pcall(function() R.Speed:FireServer(v) end); toast("ความเร็ว " .. v .. "x", Theme.Accent) end
 end)
 
+end
 ----------------------------------------------------------------------
 -- MACRO: บันทึก / เลือก / ลบ / ทดสอบ / แก้ขั้นตอน
 ----------------------------------------------------------------------
@@ -756,6 +760,7 @@ segmented(testCard, 2, { "Hybrid", "Time", "Money" }, MODE_TH, function() return
 local playBtn
 toggle(testCard, "เล่นมาโครล่าสุดเองเมื่อเข้าแมตช์", "ใช้เมื่อไม่ได้เปิดคิว Play", Settings.AutoPlay, 6, function(v) Settings.AutoPlay = v; saveSettings() end)
 
+do -- (จำกัดตัวแปร local ไม่ให้เกิน 200 ตามข้อจำกัดของ Luau)
 local nearCard = card(pMacro, 4, "📍 วางจุดใกล้เคียง", "เปิดแล้วไม่ใช้จุดเดิม: ถึงเวลาวางจุดว่างรอบๆ จุดเดิมทันที ไล่จากใกล้ไปไกล (ใช้ได้ทุกตัวละคร)")
 toggle(nearCard, "เปิดใช้งาน", nil, Settings.NearbyFallback, 1, function(v) Settings.NearbyFallback = v; saveSettings() end)
 stepper(nearCard, 2, "ระยะห่างสูงสุด 3-15 (แนะนำ 5)", function() return Settings.NearbyRadius end, function(v) Settings.NearbyRadius = v; saveSettings() end, 3, 15)
@@ -771,6 +776,7 @@ segmented(fastCard, 5, { "Focus", "Afford", "Cycle" }, { Focus = "สุ่ม�
     Settings.AutoUpOrder = v; saveSettings()
 end, Theme.Accent2)
 
+end
 local swapCard = card(pMacro, 6, "เปลี่ยนตัวละครในมาโคร", "เปลี่ยนชื่อยูนิตทุกขั้น วาง/อัป/ขาย แล้วเซฟ • พิมพ์ชื่อให้ตรงกับในเกม")
 local unitsText = label(swapCard, "ตัวในมาโคร: -", 10, Theme.Sub, false, 1)
 local fromBox = textbox(swapCard, "ชื่อตัวเดิม", 2)
@@ -1454,6 +1460,7 @@ if typeof(setfpscap) == "function" then
     toggle(utilCard, "จำกัด FPS 30", "ลดความร้อน ประหยัดแบต", Settings.FpsCap, 3, function(v) Settings.FpsCap = v; setfpscap(v and 30 or 0); saveSettings() end)
     if Settings.FpsCap then setfpscap(30) end
 end
+do -- (จำกัดตัวแปร local ไม่ให้เกิน 200 ตามข้อจำกัดของ Luau)
 local tpRow = hrow(utilCard, 4, 32)
 halfBtn(tpRow, "⌂ กลับ Lobby", Theme.CardHi, 1, teleportLobby)
 halfBtn(tpRow, "⟳ เข้าเซิร์ฟใหม่", Theme.CardHi, 2, function()
@@ -1466,9 +1473,11 @@ label(infoCard, "ผู้เล่น: " .. player.Name, 11, Theme.Sub, false, 
 label(infoCard, "ระบบไฟล์: " .. (canFile and "✓" or "✗") .. "    บันทึกคำสั่ง: " .. (typeof(hookmetamethod) == "function" and "✓" or "✗")
     .. "    ส่ง Discord: " .. (httpRequest and "✓" or "✗") .. "    กดปุ่มแทน: " .. ((typeof(firesignal) == "function" or typeof(getconnections) == "function") and "✓" or "✗"), 11, Theme.Sub, false, 2)
 
+end
 ----------------------------------------------------------------------
 -- WEBHOOK
 ----------------------------------------------------------------------
+do -- (จำกัดตัวแปร local ไม่ให้เกิน 200 ตามข้อจำกัดของ Luau)
 local whCard = card(pWebhook, 1, "Discord Webhook", "วางลิงก์ WEBHOOK_URL ของช่อง Discord (เก็บในเครื่องเท่านั้น ไม่อยู่ในไฟล์สคริปต์)")
 local whBox = textbox(whCard, "https://discord.com/api/webhooks/...", 1, Settings.Webhook)
 whBox.FocusLost:Connect(function()
@@ -1486,6 +1495,7 @@ local notiCard = card(pWebhook, 2, "แจ้งเตือนเมื่อ")
 toggle(notiCard, "มาโครเล่นจบ / หยุด", "สรุปด่าน มาโคร เวลา เงิน", Settings.NotifyMatch, 1, function(v) Settings.NotifyMatch = v; saveSettings() end)
 toggle(notiCard, "คิวครบรอบ / เล่นครบคิว", nil, Settings.NotifyQueue, 2, function(v) Settings.NotifyQueue = v; saveSettings() end)
 
+end
 ----------------------------------------------------------------------
 -- งานเบื้องหลัง
 ----------------------------------------------------------------------
