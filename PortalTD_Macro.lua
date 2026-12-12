@@ -112,6 +112,20 @@ local function saveSettings()
     SaveInfo.at = os.date("%H:%M:%S")
     SaveInfo.err = (not w1 and tostring(e1)) or ((not r1 or back ~= json) and "เขียนแล้วอ่านกลับไม่ตรง") or nil
 end
+
+-- ทำให้ค่าที่เกี่ยวกับคิวอยู่ในรูปแบบที่โหลดกลับได้แน่นอน
+local function normalizeQueueSettings()
+    if type(Settings.Playlist) ~= "table" then Settings.Playlist = {} end
+    if type(Settings.PlayIndex) ~= "number" or Settings.PlayIndex < 1 then Settings.PlayIndex = 1 end
+    if #Settings.Playlist == 0 then
+        Settings.PlayIndex = 1
+        Settings.PendingDone = false
+    elseif Settings.PlayIndex > #Settings.Playlist then
+        Settings.PlayIndex = 1
+    end
+    if type(Settings.PendingMap) ~= "string" then Settings.PendingMap = "" end
+    if type(Settings.MapConfig) ~= "table" then Settings.MapConfig = {} end
+end
 do
     if canFile then
         local data
@@ -135,6 +149,7 @@ do
     if os.time() > (Settings.ResumeUntil or 0) then
         Settings.PlayEnabled, Settings.ReplayPending, Settings.ReplayActive = false, false, false
     end
+    normalizeQueueSettings()
     -- (ไม่ล้าง ResumeUntil: ถ้าสคริปต์ถูกเปิดซ้ำ 2 รอบในเซิร์ฟใหม่ เช่น Autoexecute + เปิดต่อหลังย้ายเซิร์ฟ รอบที่ 2 จะได้ไม่ปิดคิว)
     saveSettings()
     -- ด่านทั้งหมดในเกม (จากจอเลือกด่าน) ใส่ไว้ตั้งแต่แรก หน้า Config จะได้ตั้งมาโครได้ครบทุกด่านเลย
@@ -737,7 +752,7 @@ local function openRoom(mapId, mode)
         if root then
             setStatus("วาร์ปไปเครื่องเลือกด่าน (จุดที่ว่าง)...")
             root.CFrame = CFrame.new(spot + Vector3.new(0, 1, 0))
-            task.wait(1.5)
+            task.wait(0.25)
         end
     end
     if spot and not nearConsole() then
@@ -748,7 +763,7 @@ local function openRoom(mapId, mode)
             openRoomBusy = false
             return false
         end
-        task.wait(1.5) -- รอจอเลือกด่านของเกมเด้งขึ้น
+        task.wait(0.5) -- รอจอเลือกด่านของเกมเด้งขึ้น
     end
     -- วิธีที่ 1: กดปุ่มในจอเลือกด่านของเกมแทนผู้เล่น (ใช้ได้ทุกด่าน แม้ยังไม่รู้ชื่อในระบบ)
     local ok, viaUI = false, false
@@ -1240,26 +1255,26 @@ end
 ----------------------------------------------------------------------
 local placedByMacro, placedAt = {}, {}
 
+local nearbyRng = Random.new()
 local function nearbyOffsets(radius)
-    local list, ring = {}, 1
-    while ring * 1.5 <= radius + 0.01 do
-        local r = ring * 1.5
-        local count = math.max(8, math.ceil(2 * math.pi * r / 2))
-        for k = 0, count - 1 do
-            local a = (k / count) * math.pi * 2
-            table.insert(list, Vector3.new(math.cos(a) * r, 0, math.sin(a) * r))
-        end
-        ring += 1
+    -- สุ่มเป็นจุด polar จริง ๆ: มุมสุ่มและระยะสุ่มทุกครั้ง ไม่ใช่วงแหวน/seed เดิม
+    -- ใช้ sqrt เพื่อให้จุดกระจายทั่วพื้นที่วงกลม ไม่ไปรวมอยู่ตรงกลางมากเกินไป
+    local list = {}
+    radius = math.max(1.5, tonumber(radius) or 5)
+    local count = math.max(24, math.ceil(radius * radius * 1.5))
+    for _ = 1, count do
+        local angle = nearbyRng:NextNumber(0, math.pi * 2)
+        local distance = math.max(1.25, math.sqrt(nearbyRng:NextNumber()) * radius)
+        table.insert(list, Vector3.new(math.cos(angle) * distance, 0, math.sin(angle) * distance))
     end
     if Settings.NearbyOrder == "Mix" then
-        -- กระจายสลับ: ไกล/ใกล้/บน/ล่าง/ซ้าย/ขวา ปนกัน • ใช้ seed คงที่ ลำดับเดิมทุกรอบ
-        local rng = Random.new(716)
-        for k = #list, 2, -1 do local j = rng:NextInteger(1, k); list[k], list[j] = list[j], list[k] end
+        -- สุ่มลำดับซ้ำอีกชั้น เพื่อไม่ให้รูปแบบการลองจุดเหมือนเดิม
+        for k = #list, 2, -1 do local j = nearbyRng:NextInteger(1, k); list[k], list[j] = list[j], list[k] end
     elseif Settings.NearbyOrder ~= "Near" then
-        -- ไกลก่อน: วงนอกสุดก่อน
-        local rev = {}
-        for k = #list, 1, -1 do table.insert(rev, list[k]) end
-        list = rev
+        -- Far: เรียงจุดที่อยู่ไกลก่อน แต่ยังคงมุมแบบสุ่ม
+        table.sort(list, function(a, b) return a.Magnitude > b.Magnitude end)
+    elseif Settings.NearbyOrder == "Near" then
+        table.sort(list, function(a, b) return a.Magnitude < b.Magnitude end)
     end
     return list
 end
@@ -1580,6 +1595,7 @@ local runCard = card(pPlay, 2, "ควบคุม")
 local queueStatus = label(runCard, "", 12, Theme.Text, true, 1)
 toggle(runCard, "วนลูป", "เล่นครบคิวแล้วเริ่มด่านแรกใหม่", Settings.PlayLoop, 2, function(v) Settings.PlayLoop = v; saveSettings() end)
 local queueBtn
+local queueTransitionBusy = false
 local function renderQueueBtn()
     queueBtn.Text = Settings.PlayEnabled and "🟢  คิวด่าน: เปิดอยู่  (กดเพื่อปิด)" or "⚫  คิวด่าน: ปิดอยู่  (กดเพื่อเปิด)"
     queueBtn.BackgroundColor3 = Settings.PlayEnabled and Theme.Red or Theme.Green
@@ -1595,6 +1611,7 @@ queueBtn = button(runCard, "", Theme.Green, 4, function()
             if mapCfg(id).Macro == "" then toast("ด่าน " .. mapLabel(id) .. " ยังไม่ได้ตั้งมาโคร (หน้า Config)", Theme.Yellow); return end
         end
         Settings.PlayEnabled, Settings.PendingDone, Settings.Rounds = true, false, 0
+        normalizeQueueSettings()
         saveSettings(); toast("เริ่มคิว " .. #Settings.Playlist .. " ด่าน", Theme.Green)
         startQueueHere()
     end
@@ -1816,6 +1833,8 @@ end
 -- ทำงานของคิวตามที่อยู่ตอนนี้ (Lobby หรือแมตช์)
 startQueueHere = function()
     if not Settings.PlayEnabled or #Settings.Playlist == 0 then return end
+    if queueTransitionBusy then return end
+    queueTransitionBusy = true
     if inLobby() then
         if Settings.PendingDone then
             Settings.PendingDone = false
@@ -1843,6 +1862,7 @@ startQueueHere = function()
                 task.wait(1)
             end
             if Settings.PlayEnabled then openRoom(id) end
+            queueTransitionBusy = false
         end)
     elseif inMatch() and not Settings.PendingDone and Settings.PendingMap ~= "" then
         local macroName = mapCfg(Settings.PendingMap).Macro
@@ -1859,10 +1879,12 @@ startQueueHere = function()
                 playBtn.Text = "✕  ยกเลิก (" .. s .. ")"
                 task.wait(1)
             end
-            if not autoCountdown then return end
+            if not autoCountdown then queueTransitionBusy = false; return end
             autoCountdown = false
             startPlaying()
         end)
+    else
+        queueTransitionBusy = false
     end
 end
 
@@ -2039,6 +2061,7 @@ end)
 -- ตัวที่อัปเต็มแล้วจดไว้ ไม่กดซ้ำ • เงินเหลือเป็นแสนก็จะไล่อัปจนตันครบทุกตัว
 task.spawn(function()
     local maxed, lastCost, fails, idx, allMaxedSaid = {}, {}, {}, 0, false
+    local upgradeRng = Random.new()
     local function textSaysMax(v)
         if type(v) == "string" then return v:lower():find("max") ~= nil end
         if type(v) == "table" then for _, x in pairs(v) do if type(x) == "string" and x:lower():find("max") then return true end end end
@@ -2165,7 +2188,12 @@ task.spawn(function()
                 elseif Settings.AutoUpOrder == "Afford" then
                     table.sort(todo, function(x, y) return (lastCost[x] or 0) < (lastCost[y] or 0) end) -- ตัวที่ราคาอัปถูกกว่าก่อน
                 else
-                    for i = #todo, 2, -1 do local j = math.random(1, i); todo[i], todo[j] = todo[j], todo[i] end -- สุ่มลำดับ
+                    -- Focus: สุ่มลำดับใหม่ทุกหนึ่งรอบสแกน ด้วย RNG ของ Luau
+                    -- ใช้ Fisher-Yates เพื่อให้ทุกตัวมีโอกาสขึ้นต้น/ถูกเลือกใกล้เคียงกัน
+                    for i = #todo, 2, -1 do
+                        local j = upgradeRng:NextInteger(1, i)
+                        todo[i], todo[j] = todo[j], todo[i]
+                    end
                 end
                 if not State.GlAt or os.clock() - State.GlAt > 2 then State.Gl, State.GlAt = guiLevels(), os.clock() end -- สแกนหน้า UNITS ทุก 2 วิ
                 local ups, gl = 0, State.Gl
